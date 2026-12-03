@@ -6,14 +6,10 @@ Safe Exam Browser - Linux Port (Educational Prototype)
 
 ```bash
 cd seb-linux
-npm install
-npm start -- /path/to/config.seb
-```
-
-Without a config file:
-
-```bash
-npm start -- seb://https://example.com
+bun install
+bun run dev
+# or build and start:
+bun start -- /path/to/config.seb
 ```
 
 ## Features
@@ -63,13 +59,24 @@ Current limitation:
 
 ```
 seb-linux/
+  scripts/
+    build.ts                - Bun + Vite production build
+    dev.ts                  - Vite HMR + Electron main auto-reload dev runner
   src/
-    main.js          - Electron main process, window management, SEB headers
-    preload.js        - Context bridge for renderer process
-    session.js        - SEB session state, config key computation
-    configParser.js   - .seb file parser (XML plist + binary)
-    crypto.js         - SHA256, HMAC-SHA256, Config Key computation
-    appState.js       - Singleton session state
+    main/
+      index.ts              - Electron main process, WebContentsView, SEB headers
+      appState.ts           - Singleton session state
+      configParser.ts       - .seb file parser (XML plist + binary)
+      crypto.ts             - SHA256, HMAC-SHA256, Config Key computation
+      serverClient.ts       - SEB Server discovery, OAuth2, handshake, ping
+      session.ts            - SEB session state, config key computation
+    preload/
+      index.ts              - Context bridge for renderer process
+    renderer/
+      App.tsx               - React + Tailwind CSS shell UI
+      components/           - Toolbar, JoinCard, Taskbar, QuitModal
+    shared/
+      types.ts              - Shared TypeScript interfaces
   package.json
 ```
 

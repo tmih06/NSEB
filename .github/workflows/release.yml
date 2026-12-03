@@ -20,32 +20,38 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: oven-sh/setup-bun@v2
+
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
 
       - name: Sync version from tag
         working-directory: seb-linux
-        run: node -e "const tag='${{ github.ref_name }}'.split('/').pop().replace(/^v/,'');require('child_process').execSync('npm version '+tag+' --no-git-tag-version --allow-same-version',{stdio:'inherit'})"
+        run: bun -e "const tag='${{ github.ref_name }}'.split('/').pop().replace(/^v/,'');const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.version=tag;fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 
       - name: Install dependencies
         working-directory: seb-linux
-        run: npm ci
+        run: bun install --frozen-lockfile
+
+      - name: Run tests & typecheck
+        working-directory: seb-linux
+        run: bun test && bun run typecheck
 
       - name: Build (Linux)
         if: runner.os == 'Linux'
         working-directory: seb-linux
-        run: npx electron-builder --linux --publish=never
+        run: bun run build && bunx electron-builder --linux --publish=never
 
       - name: Build (Windows)
         if: runner.os == 'Windows'
         working-directory: seb-linux
-        run: npx electron-builder --win --publish=never
+        run: bun run build && bunx electron-builder --win --publish=never
 
       - name: Build (macOS)
         if: runner.os == 'macOS'
         working-directory: seb-linux
-        run: npx electron-builder --mac --publish=never
+        run: bun run build && bunx electron-builder --mac --publish=never
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

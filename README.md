@@ -38,19 +38,19 @@ Grab the assets directly from [Releases](https://github.com/tmih06/NSEB/releases
 ## Build from source
 
 ```bash
-make install        # clone sibling source trees + npm install seb-linux
-make dev            # run with hot reload
-make start          # run normally
-make test           # run seb-linux tests
+make install        # clone sibling source trees + bun install seb-linux
+make dev            # run with Vite HMR + Electron main auto-reload
+make start          # build and run normally
+make test           # run seb-linux tests (bun test)
 ```
 
 Package locally (from `seb-linux/`):
 
 ```bash
-npm run build:deb        # .deb
-npm run build:appimage   # AppImage
-npx electron-builder --mac    # macOS dmg/zip (on a Mac)
-npx electron-builder --win    # Windows portable exe
+bun run build:deb        # .deb
+bun run build:appimage   # AppImage
+bun run build && bunx electron-builder --mac    # macOS dmg/zip (on a Mac)
+bun run build && bunx electron-builder --win    # Windows portable exe
 ```
 
 Releases are built by CI (`.github/workflows/release.yml`) on `v*` tags — matrix of Ubuntu, Windows, and macOS runners.

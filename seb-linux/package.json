@@ -4,18 +4,26 @@
   "description": "Safe Exam Browser - Linux Port (Educational Prototype)",
   "author": "ETH Zurich <seb@safeexambrowser.org>",
   "homepage": "https://safeexambrowser.org",
-  "main": "src/main.js",
+  "main": "dist-electron/main.js",
   "scripts": {
-    "start": "electron .",
-    "dev": "electronmon .",
-    "build:dir": "electron-builder --linux dir",
-    "build:deb": "electron-builder --linux deb",
-    "build:appimage": "electron-builder --linux AppImage"
+    "dev": "bun run scripts/dev.ts",
+    "start": "bun run build && bunx electron .",
+    "build": "bun run scripts/build.ts",
+    "test": "bun test",
+    "typecheck": "bunx tsc --noEmit",
+    "build:dir": "bun run build && bunx electron-builder --linux dir",
+    "build:deb": "bun run build && bunx electron-builder --linux deb",
+    "build:appimage": "bun run build && bunx electron-builder --linux AppImage"
   },
   "build": {
     "appId": "org.safeexambrowser.seb-linux",
     "productName": "Safe Exam Browser",
     "artifactName": "NSEB-v${version}.${ext}",
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
     "linux": {
       "target": [
         "AppImage",
@@ -42,9 +50,26 @@
       "category": "public.app-category.education"
     }
   },
+  "dependencies": {
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/bun": "latest",
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.0",
     "electron": "^42.2.0",
     "electron-builder": "^26.8.1",
-    "electronmon": "^2.0.0"
-  }
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.8.0",
+    "vite": "^6.3.0"
+  },
+  "trustedDependencies": [
+    "electron",
+    "electron-builder",
+    "esbuild"
+  ]
 }

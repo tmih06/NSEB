@@ -1,82 +1,164 @@
-const https = require("https");
-const http = require("http");
-const os = require("os");
+import https from "https";
+import http, { type IncomingHttpHeaders } from "http";
+import os from "os";
 
-class SebServerClient {
-  constructor(serverUrl, options) {
+export interface SebServerClientOptions {
+  institution?: string;
+  sebVersion?: string;
+  osName?: string;
+  machineName?: string;
+  clientUserId?: string;
+  examId?: string;
+  clientName?: string;
+  clientSecret?: string;
+  discoveryEndpoint?: string;
+  pingInterval?: number;
+  browserExamKey?: string;
+  configKey?: string;
+}
+
+interface HttpResponse {
+  status: number;
+  headers: IncomingHttpHeaders;
+  body: string;
+  bodyBuffer: Buffer;
+}
+
+interface FetchOptions {
+  method?: string;
+  contentType?: string;
+  headers?: Record<string, string>;
+  body?: string;
+}
+
+interface ApiEndpoint {
+  name?: string;
+  location?: string;
+}
+
+interface DiscoveryResponse {
+  "api-versions"?: Array<{ name?: string; endpoints?: ApiEndpoint[] }>;
+  api_versions?: Array<{ name?: string; endpoints?: ApiEndpoint[] }>;
+}
+
+export interface ServerInstruction {
+  instruction?: string;
+  attributes?: Record<string, unknown>;
+}
+
+export interface SebExamRecord {
+  examId?: string | number;
+  url?: string;
+  startURL?: string;
+  startUrl?: string;
+  [key: string]: unknown;
+}
+
+export type ServerResult<T = object> =
+  | ({ success: true } & T)
+  | { success: false; error: string; body?: string };
+
+export class SebServerClient {
+  serverUrl: string;
+  institution: string;
+  sebVersion: string;
+  osName: string;
+  machineName: string;
+  clientUserId: string;
+  examId: string;
+  oauthClientName: string;
+  oauthClientSecret: string;
+  discoveryEndpoint: string;
+  pingInterval: number;
+  browserExamKey: string;
+  configKey: string;
+  connectionToken: string | null = null;
+  oauth2Token: string | null = null;
+  api: DiscoveryResponse | null = null;
+  appSignatureKeySalt: string | null = null;
+  serverBrowserExamKey: string | null = null;
+  endpoints: Record<string, ApiEndpoint> = {};
+  pingNumber = 0;
+
+  constructor(serverUrl: string, options: SebServerClientOptions = {}) {
     this.serverUrl = serverUrl.replace(/\/$/, "");
-    this.institution = options?.institution || "";
-    this.sebVersion = options?.sebVersion || "0.1.0-linux";
-    this.osName = options?.osName || (os.platform() + " " + os.release());
-    this.machineName = options?.machineName || os.hostname();
-    this.clientUserId = options?.clientUserId || safeUserName();
-    this.examId = options?.examId || "";
-    this.oauthClientName = options?.clientName || "";
-    this.oauthClientSecret = options?.clientSecret || "";
-    this.discoveryEndpoint = options?.discoveryEndpoint || "/exam-api/discovery";
-    this.pingInterval = options?.pingInterval || 1000;
-    this.browserExamKey = options?.browserExamKey || "";
-    this.configKey = options?.configKey || "";
-    this.connectionToken = null;
-    this.oauth2Token = null;
-    this.api = null;
-    this.appSignatureKeySalt = null;
-    this.serverBrowserExamKey = null;
-    this.endpoints = {};
-    this.pingNumber = 0;
+    this.institution = options.institution || "";
+    this.sebVersion = options.sebVersion || "0.1.0-linux";
+    this.osName = options.osName || os.platform() + " " + os.release();
+    this.machineName = options.machineName || os.hostname();
+    this.clientUserId = options.clientUserId || safeUserName();
+    this.examId = options.examId || "";
+    this.oauthClientName = options.clientName || "";
+    this.oauthClientSecret = options.clientSecret || "";
+    this.discoveryEndpoint = options.discoveryEndpoint || "/exam-api/discovery";
+    this.pingInterval = options.pingInterval || 1000;
+    this.browserExamKey = options.browserExamKey || "";
+    this.configKey = options.configKey || "";
   }
 
-  async fetch(url, opts = {}) {
+  async fetch(url: string, opts: FetchOptions = {}): Promise<HttpResponse> {
     return new Promise((resolve, reject) => {
       const u = new URL(url);
       const mod = u.protocol === "https:" ? https : http;
-      const reqOpts = {
-        hostname: u.hostname,
-        port: u.port || (u.protocol === "https:" ? 443 : 80),
-        path: u.pathname + u.search,
-        method: opts.method || "GET",
-        headers: {
-          "Content-Type": opts.contentType || "application/x-www-form-urlencoded",
-          Accept: "application/json, */*",
-          ...opts.headers,
-        },
+      const headers: Record<string, string | number> = {
+        "Content-Type": opts.contentType || "application/x-www-form-urlencoded",
+        Accept: "application/json, */*",
+        ...opts.headers,
       };
 
       if (opts.body) {
-        reqOpts.headers["Content-Length"] = Buffer.byteLength(opts.body);
+        headers["Content-Length"] = Buffer.byteLength(opts.body);
       }
 
-      const req = mod.request(reqOpts, (res) => {
-        const chunks = [];
-        res.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-        res.on("end", () => {
-          const bodyBuffer = Buffer.concat(chunks);
-          resolve({
-            status: res.statusCode,
-            headers: res.headers,
-            body: bodyBuffer.toString("utf8"),
-            bodyBuffer,
+      const req = mod.request(
+        {
+          hostname: u.hostname,
+          port: u.port || (u.protocol === "https:" ? 443 : 80),
+          path: u.pathname + u.search,
+          method: opts.method || "GET",
+          headers,
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+          res.on("end", () => {
+            const bodyBuffer = Buffer.concat(chunks);
+            resolve({
+              status: res.statusCode ?? 0,
+              headers: res.headers,
+              body: bodyBuffer.toString("utf8"),
+              bodyBuffer,
+            });
           });
-        });
-      });
+        },
+      );
 
       req.on("error", reject);
-      req.setTimeout(30000, () => { req.destroy(); reject(new Error("Request timeout")); });
+      req.setTimeout(30000, () => {
+        req.destroy();
+        reject(new Error("Request timeout"));
+      });
 
       if (opts.body) req.write(opts.body);
       req.end();
     });
   }
 
-  resolveUrl(pathOrUrl) {
+  resolveUrl(pathOrUrl: string): string {
     return new URL(pathOrUrl, this.serverUrl + "/").toString();
   }
 
-  getEndpoint(name) {
+  getEndpoint(name: string): string | null {
     return this.endpoints[name]?.location || null;
   }
 
-  async connect() {
+  private headerString(headers: IncomingHttpHeaders, key: string): string | null {
+    const val = headers[key];
+    if (Array.isArray(val)) return val[0] ?? null;
+    return typeof val === "string" ? val : null;
+  }
+
+  async connect(): Promise<ServerResult> {
     try {
       const res = await this.fetch(this.resolveUrl(this.discoveryEndpoint));
       if (res.status >= 400) {
@@ -84,8 +166,8 @@ class SebServerClient {
       }
 
       try {
-        this.api = JSON.parse(res.body);
-      } catch (e) {
+        this.api = JSON.parse(res.body) as DiscoveryResponse;
+      } catch {
         return { success: false, error: "Failed to parse API response" };
       }
 
@@ -108,11 +190,11 @@ class SebServerClient {
 
       return { success: true };
     } catch (e) {
-      return { success: false, error: e.message };
+      return { success: false, error: (e as Error).message };
     }
   }
 
-  async authorize() {
+  async authorize(): Promise<ServerResult> {
     if (!this.oauthClientName || !this.oauthClientSecret) {
       return { success: false, error: "Missing SEB Server client credentials" };
     }
@@ -130,9 +212,7 @@ class SebServerClient {
     try {
       const res = await this.fetch(this.resolveUrl(endpoint), {
         method: "POST",
-        headers: {
-          Authorization: `Basic ${authorization}`,
-        },
+        headers: { Authorization: `Basic ${authorization}` },
         body: "grant_type=client_credentials&scope=read write",
       });
 
@@ -140,10 +220,10 @@ class SebServerClient {
         return { success: false, error: `Access token request failed: ${res.status}`, body: res.body };
       }
 
-      let tokenResponse;
+      let tokenResponse: { access_token?: string };
       try {
-        tokenResponse = JSON.parse(res.body);
-      } catch (e) {
+        tokenResponse = JSON.parse(res.body) as { access_token?: string };
+      } catch {
         return { success: false, error: "Failed to parse access token response" };
       }
 
@@ -154,11 +234,11 @@ class SebServerClient {
       this.oauth2Token = tokenResponse.access_token;
       return { success: true };
     } catch (e) {
-      return { success: false, error: e.message };
+      return { success: false, error: (e as Error).message };
     }
   }
 
-  async getAvailableExams() {
+  async getAvailableExams(): Promise<ServerResult<{ exams: SebExamRecord[] }>> {
     const endpoint = this.getEndpoint("seb-handshake-endpoint");
     if (!this.api || !endpoint || !this.oauth2Token) {
       return { success: false, error: "Not connected" };
@@ -171,12 +251,9 @@ class SebServerClient {
     const body = `${instId}&${clientInfo}&${machineInfo}&${versionInfo}${this.examId ? "&examId=" + encodeURIComponent(this.examId) : ""}`;
 
     try {
-      const url = this.resolveUrl(endpoint);
-      const res = await this.fetch(url, {
+      const res = await this.fetch(this.resolveUrl(endpoint), {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.oauth2Token}`,
-        },
+        headers: { Authorization: `Bearer ${this.oauth2Token}` },
         body,
       });
 
@@ -184,69 +261,73 @@ class SebServerClient {
         return { success: false, error: `Handshake failed: ${res.status}`, body: res.body };
       }
 
-      const connToken = res.headers["sebconnectiontoken"]?.toLowerCase();
+      const connToken = this.headerString(res.headers, "sebconnectiontoken");
       if (connToken) {
-        this.connectionToken = res.headers["sebconnectiontoken"];
+        this.connectionToken = connToken;
       }
-      this.appSignatureKeySalt = res.headers["sebexamsalt"] || null;
-      if (res.headers["sebserverbek"]) {
-        this.serverBrowserExamKey = res.headers["sebserverbek"];
+      this.appSignatureKeySalt = this.headerString(res.headers, "sebexamsalt");
+      const serverBek = this.headerString(res.headers, "sebserverbek");
+      if (serverBek) {
+        this.serverBrowserExamKey = serverBek;
       }
 
-      let exams = [];
+      let exams: SebExamRecord[] = [];
       try {
-        exams = JSON.parse(res.body);
-      } catch (e) {
+        exams = JSON.parse(res.body) as SebExamRecord[];
+      } catch {
         return { success: false, error: "Failed to parse exams JSON" };
       }
 
       return { success: true, exams };
     } catch (e) {
-      return { success: false, error: e.message };
+      return { success: false, error: (e as Error).message };
     }
   }
 
-  async selectExam(examId) {
+  async selectExam(examId: string | number): Promise<ServerResult<{ appSignatureKeySalt: string | null }>> {
     const endpoint = this.getEndpoint("seb-handshake-endpoint");
     if (!this.connectionToken || !endpoint || !this.oauth2Token) {
       return { success: false, error: "Not connected" };
     }
 
     try {
-      const url = this.resolveUrl(endpoint);
-      const res = await this.fetch(url, {
+      const res = await this.fetch(this.resolveUrl(endpoint), {
         method: "PATCH",
         headers: {
           Authorization: `Bearer ${this.oauth2Token}`,
           SEBConnectionToken: this.connectionToken,
         },
-        body: `examId=${encodeURIComponent(examId)}`,
+        body: `examId=${encodeURIComponent(String(examId))}`,
       });
 
       if (res.status >= 400) {
         return { success: false, error: `Select exam failed: ${res.status}` };
       }
 
-      this.appSignatureKeySalt = res.headers["sebexamsalt"] || null;
-
-      if (res.headers["sebserverbek"]) {
-        this.serverBrowserExamKey = res.headers["sebserverbek"];
+      this.appSignatureKeySalt = this.headerString(res.headers, "sebexamsalt");
+      const serverBek = this.headerString(res.headers, "sebserverbek");
+      if (serverBek) {
+        this.serverBrowserExamKey = serverBek;
       }
 
       return { success: true, appSignatureKeySalt: this.appSignatureKeySalt };
     } catch (e) {
-      return { success: false, error: e.message };
+      return { success: false, error: (e as Error).message };
     }
   }
 
-  async establishConnection(examId, userSessionId = "", appSignatureKey = "") {
+  async establishConnection(
+    examId: string | number,
+    userSessionId = "",
+    appSignatureKey = "",
+  ): Promise<ServerResult> {
     const endpoint = this.getEndpoint("seb-handshake-endpoint");
     if (!this.connectionToken || !endpoint || !this.oauth2Token) {
       return { success: false, error: "Not connected" };
     }
 
-    const params = [];
-    if (examId) params.push(`examId=${encodeURIComponent(examId)}`);
+    const params: string[] = [];
+    if (examId) params.push(`examId=${encodeURIComponent(String(examId))}`);
     if (userSessionId) params.push(`seb_user_session_id=${encodeURIComponent(userSessionId)}`);
     if (appSignatureKey) params.push(`seb_signature_key=${encodeURIComponent(appSignatureKey)}`);
 
@@ -264,18 +345,22 @@ class SebServerClient {
         return { success: false, error: `Establish connection failed: ${res.status}`, body: res.body };
       }
 
-      this.appSignatureKeySalt = res.headers["sebexamsalt"] || this.appSignatureKeySalt;
-      if (res.headers["sebserverbek"]) {
-        this.serverBrowserExamKey = res.headers["sebserverbek"];
+      this.appSignatureKeySalt =
+        this.headerString(res.headers, "sebexamsalt") || this.appSignatureKeySalt;
+      const serverBek = this.headerString(res.headers, "sebserverbek");
+      if (serverBek) {
+        this.serverBrowserExamKey = serverBek;
       }
 
       return { success: true };
     } catch (e) {
-      return { success: false, error: e.message };
+      return { success: false, error: (e as Error).message };
     }
   }
 
-  async downloadExamConfig(examId) {
+  async downloadExamConfig(
+    examId: string | number,
+  ): Promise<ServerResult<{ configBuffer: Buffer }>> {
     const endpoint = this.getEndpoint("seb-configuration-endpoint");
     if (!this.connectionToken || !endpoint || !this.oauth2Token) {
       return { success: false, error: "Not connected" };
@@ -283,7 +368,7 @@ class SebServerClient {
 
     const url = new URL(this.resolveUrl(endpoint));
     if (examId) {
-      url.searchParams.set("examId", examId);
+      url.searchParams.set("examId", String(examId));
     }
 
     try {
@@ -302,11 +387,13 @@ class SebServerClient {
 
       return { success: true, configBuffer: res.bodyBuffer };
     } catch (e) {
-      return { success: false, error: e.message };
+      return { success: false, error: (e as Error).message };
     }
   }
 
-  async sendPing(instructionConfirm = "") {
+  async sendPing(
+    instructionConfirm = "",
+  ): Promise<ServerResult<{ instruction: ServerInstruction | null }>> {
     const endpoint = this.getEndpoint("seb-ping-endpoint");
     if (!this.connectionToken || !endpoint || !this.oauth2Token) {
       return { success: false, error: "Not connected" };
@@ -332,28 +419,27 @@ class SebServerClient {
         return { success: false, error: `Ping failed: ${res.status}`, body: res.body };
       }
 
-      let instruction = null;
+      let instruction: ServerInstruction | null = null;
       if (res.body && res.body.trim().length > 0) {
         try {
-          instruction = JSON.parse(res.body);
-        } catch (e) {
+          instruction = JSON.parse(res.body) as ServerInstruction;
+        } catch {
           instruction = null;
         }
       }
 
       return { success: true, instruction };
     } catch (e) {
-      return { success: false, error: e.message };
+      return { success: false, error: (e as Error).message };
     }
   }
 
-  async disconnect() {
+  async disconnect(): Promise<ServerResult> {
     const endpoint = this.getEndpoint("seb-handshake-endpoint");
     if (!this.connectionToken || !endpoint || !this.oauth2Token) return { success: true };
 
     try {
-      const url = this.resolveUrl(endpoint);
-      await this.fetch(url, {
+      await this.fetch(this.resolveUrl(endpoint), {
         method: "DELETE",
         headers: {
           Authorization: `Bearer ${this.oauth2Token}`,
@@ -363,17 +449,15 @@ class SebServerClient {
       this.connectionToken = null;
       return { success: true };
     } catch (e) {
-      return { success: false, error: e.message };
+      return { success: false, error: (e as Error).message };
     }
   }
 }
 
-function safeUserName() {
+function safeUserName(): string {
   try {
     return os.userInfo().username;
-  } catch (e) {
+  } catch {
     return os.hostname();
   }
 }
-
-module.exports = { SebServerClient };

@@ -1,0 +1,201 @@
+import { describe, expect, test } from "bun:test";
+import fs from "fs";
+import path from "path";
+import zlib from "zlib";
+import { SebSession } from "../src/main/session";
+import * as crypto from "../src/main/crypto";
+import * as configParser from "../src/main/configParser";
+
+const EXAMPLE_SEB_PATH = path.join(import.meta.dir, "example.seb");
+
+describe("Crypto", () => {
+  test("sha256Hex produces 64-char hex", () => {
+    expect(crypto.sha256Hex("hello")).toHaveLength(64);
+  });
+
+  test("sha256Hex matches known value", () => {
+    expect(crypto.sha256Hex("hello")).toBe(
+      "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+    );
+  });
+
+  test("hmacSha256Hex produces 64-char hex", () => {
+    expect(crypto.hmacSha256Hex("key", "data")).toHaveLength(64);
+  });
+
+  test("computeHeaderRequestHash produces 64-char hex", () => {
+    const bek = "a".repeat(64);
+    expect(crypto.computeHeaderRequestHash(bek, "https://example.com")).toHaveLength(64);
+  });
+
+  test("computeHeaderConfigKeyHash produces 64-char hex", () => {
+    const ck = "b".repeat(64);
+    expect(crypto.computeHeaderConfigKeyHash(ck, "https://example.com#anchor")).toHaveLength(64);
+  });
+
+  test("URL fragment stripped in header hash", () => {
+    const bek = "a".repeat(64);
+    const h1 = crypto.computeHeaderRequestHash(bek, "https://ex.com/path");
+    const h2 = crypto.computeHeaderRequestHash(bek, "https://ex.com/path#frag");
+    expect(h1).toBe(h2);
+  });
+});
+
+describe("Config Parser", () => {
+  test("parse XML plist config", () => {
+    const buf = fs.readFileSync(EXAMPLE_SEB_PATH);
+    const result = configParser.loadConfig(buf);
+    expect(result).not.toBeNull();
+    const d = result!.dict;
+    expect(d.startURL).toBe("https://example.com/exam");
+    expect(d.allowQuit).toBe(false);
+    expect(d.allowedDisplaysMaxNumber).toBe(1);
+    expect(d.allowDownUploads).toBe(true);
+    expect(d.browserViewMode).toBe(0);
+    expect(d.blockPopUpWindows).toBe(true);
+    expect(d.sebServerURL).toBe("https://exam-server.example.com");
+
+    const srv = d.sebServerConfiguration as Record<string, unknown>;
+    expect(srv.institution).toBe("1");
+    expect(srv.exam).toBe("42");
+    expect(srv.clientName).toBe("seb-client");
+    expect(srv.clientSecret).toBe("seb-secret");
+    expect(srv.apiDiscovery).toBe("/exam-api/discovery");
+    expect(srv.pingInterval).toBe(2500);
+  });
+
+  test("configParser getString helper", () => {
+    const d = { startURL: "https://example.com", someBool: false, someInt: 42 };
+    expect(configParser.getString(d, "startURL")).toBe("https://example.com");
+    expect(configParser.getString(d, "missing", "default")).toBe("default");
+  });
+
+  test("configParser getBool helper", () => {
+    const d = { a: true, b: false, c: 1, d: 0 };
+    expect(configParser.getBool(d, "a")).toBe(true);
+    expect(configParser.getBool(d, "b")).toBe(false);
+    expect(configParser.getBool(d, "c")).toBe(true);
+    expect(configParser.getBool(d, "d")).toBe(false);
+    expect(configParser.getBool(d, "missing", true)).toBe(true);
+  });
+
+  test("self-closing <array/> does not swallow following keys", () => {
+    const xml =
+      '<?xml version="1.0" encoding="UTF-8"?>\n' +
+      '<plist version="1.0">\n' +
+      "<dict>\n" +
+      "  <key>URLFilterRules</key>\n" +
+      "  <array/>\n" +
+      "  <key>startURL</key>\n" +
+      "  <string>https://example.com/exam</string>\n" +
+      "  <key>sendBrowserExamKey</key>\n" +
+      "  <true/>\n" +
+      "</dict>\n" +
+      "</plist>";
+    const result = configParser.loadConfig(Buffer.from(xml, "utf-8"));
+    expect(result).not.toBeNull();
+    expect(Array.isArray(result!.dict.URLFilterRules)).toBe(true);
+    expect(result!.dict.URLFilterRules).toHaveLength(0);
+    expect(result!.dict.startURL).toBe("https://example.com/exam");
+    expect(result!.dict.sendBrowserExamKey).toBe(true);
+  });
+
+  test("loadConfig parses a single-gzipped XML payload", () => {
+    const xml =
+      '<?xml version="1.0" encoding="UTF-8"?>\n' +
+      '<plist version="1.0"><dict>' +
+      "<key>startURL</key><string>https://example.com/exam</string>" +
+      "</dict></plist>";
+    const gz = zlib.gzipSync(Buffer.from(xml, "utf-8"));
+    const result = configParser.loadConfig(gz);
+    expect(result).not.toBeNull();
+    expect(result!.format).toBe("xml");
+    expect(result!.dict.startURL).toBe("https://example.com/exam");
+  });
+
+  test("loadConfig parses canonical SEB binary plnd block (gzip(plnd + gzip(xml)))", () => {
+    const xml =
+      '<?xml version="1.0" encoding="UTF-8"?>\n' +
+      '<plist version="1.0"><dict>' +
+      "<key>startURL</key><string>https://example.com/binary</string>" +
+      "</dict></plist>";
+    const innerGz = zlib.gzipSync(Buffer.from(xml, "utf-8"));
+    const block = Buffer.concat([Buffer.from("plnd", "ascii"), innerGz]);
+    const outerGz = zlib.gzipSync(block);
+    const result = configParser.loadConfig(outerGz);
+    expect(result).not.toBeNull();
+    expect(result!.format).toBe("binary");
+    expect(result!.dict.startURL).toBe("https://example.com/binary");
+  });
+
+  test("ENCRYPTED_BLOCK_PREFIXES uses canonical 4-char block names", () => {
+    for (const p of ["pswd", "pwcc", "pkhs", "phsk"]) {
+      expect(configParser.ENCRYPTED_BLOCK_PREFIXES.has(p)).toBe(true);
+    }
+    expect(configParser.ENCRYPTED_BLOCK_PREFIXES.has("pswcc")).toBe(false);
+  });
+});
+
+describe("Session", () => {
+  test("SebSession loads config and computes keys", () => {
+    const sess = new SebSession();
+    sess.loadFromFile(EXAMPLE_SEB_PATH);
+    expect(sess.startUrl).toBe("https://example.com/exam");
+    expect(sess.configKey).toHaveLength(64);
+    expect(sess.browserExamKey).toHaveLength(64);
+    expect(sess.sebServerUrl).toBe("https://exam-server.example.com");
+    expect(sess.sebServerConfiguration?.institution).toBe("1");
+    expect(sess.sebServerConfiguration?.clientName).toBe("seb-client");
+    expect(sess.sebServerConfiguration?.apiDiscovery).toBe("/exam-api/discovery");
+    expect(sess.sebServerConfiguration?.pingInterval).toBe(2500);
+    expect(sess.canConnectToServer()).toBe(true);
+  });
+
+  test("SebSession loads config from buffer", () => {
+    const buf = fs.readFileSync(EXAMPLE_SEB_PATH);
+    const sess = new SebSession();
+    sess.loadFromBuffer(buf);
+    expect(sess.startUrl).toBe("https://example.com/exam");
+    expect(sess.canConnectToServer()).toBe(true);
+  });
+
+  test("SebSession getHeaderRequestHash", () => {
+    const sess = new SebSession();
+    sess.loadFromFile(EXAMPLE_SEB_PATH);
+    const h = sess.getHeaderRequestHash("https://example.com/page");
+    expect(h).not.toBeNull();
+    expect(h!).toHaveLength(64);
+  });
+
+  test("SebSession getHeaderConfigKeyHash", () => {
+    const sess = new SebSession();
+    sess.loadFromFile(EXAMPLE_SEB_PATH);
+    const h = sess.getHeaderConfigKeyHash("https://example.com/page");
+    expect(h).not.toBeNull();
+    expect(h!).toHaveLength(64);
+  });
+
+  test("SebSession getSeServerInfo returns platform info", () => {
+    const sess = new SebSession();
+    sess.loadFromFile(EXAMPLE_SEB_PATH);
+    const info = sess.getSeServerInfo();
+    expect(typeof info.osName).toBe("string");
+    expect(typeof info.sebVersion).toBe("string");
+    expect(typeof info.machineName).toBe("string");
+  });
+
+  test("SebSession loads manual entry and hashes quit password", () => {
+    const sess = new SebSession();
+    sess.loadFromManualEntry({
+      startUrl: "https://example.com/manual",
+      browserExamKey: "a".repeat(64),
+      quitPassword: "secret123",
+    });
+    expect(sess.startUrl).toBe("https://example.com/manual");
+    expect(sess.browserExamKey).toBe("a".repeat(64));
+    expect(sess.serverBrowserExamKey).toBe("a".repeat(64));
+    expect(sess.quitPassword).toBe(crypto.sha256Hex("secret123"));
+    expect(sess.getHeaderRequestHash("https://example.com/page")).toHaveLength(64);
+    expect(sess.getHeaderConfigKeyHash("https://example.com/page")).toBeNull();
+  });
+});
