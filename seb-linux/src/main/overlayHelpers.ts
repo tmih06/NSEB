@@ -21,11 +21,15 @@ export function computeOverlayBounds(
   cursor: PluginCursorPosition | null,
   windowSize: { width: number; height: number },
 ): OverlayBounds {
-  const defaultWidth =
-    options.text !== undefined
-      ? Math.min(360, Math.max(120, options.text.length * 8 + 32))
-      : 240;
-  const defaultHeight = options.text !== undefined ? 40 : 64;
+  let defaultWidth = 240;
+  let defaultHeight = 64;
+
+  if (options.text !== undefined) {
+    const lines = options.text.split("\n");
+    const maxLen = Math.max(...lines.map((line) => line.length), 1);
+    defaultWidth = Math.min(520, Math.max(120, Math.ceil(maxLen * 7.5) + 20));
+    defaultHeight = Math.min(420, Math.max(28, lines.length * 18 + 10));
+  }
 
   const width = Math.max(
     40,
@@ -66,7 +70,7 @@ export function buildOverlayHtml(options: PluginRenderOptions): string {
   const bodyContent =
     options.html !== undefined
       ? options.html
-      : `<span style="background:transparent;color:#151515;font:500 12px/1.3 'Segoe UI','Helvetica Neue',Arial,sans-serif;white-space:nowrap;pointer-events:none;">${escapeHtml(options.text ?? "")}</span>`;
+      : `<span style="background:transparent;color:#151515;font:500 12px/1.35 'Segoe UI','Helvetica Neue',Arial,sans-serif;white-space:pre-wrap;text-align:left;pointer-events:none;">${escapeHtml(options.text ?? "")}</span>`;
 
   return `<!DOCTYPE html>
 <html>

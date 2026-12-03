@@ -61,6 +61,7 @@ Current limitation:
 seb-linux/
   plugins/
     screenshot.ts           - Default right-click screenshot plugin script
+    openrouter.ts           - OpenRouter vision AI answer plugin (right-click)
   scripts/
     build.ts                - Bun + Vite production build
     dev.ts                  - Vite HMR + Electron main auto-reload dev runner
@@ -87,6 +88,8 @@ seb-linux/
 ## Plugins
 
 Plugins are `.ts`/`.js` scripts loaded from `seb-linux/plugins/` (and overridden by `~/.config/Safe Exam Browser/plugins/` or `SEB_PLUGINS_DIR`). Each plugin exports `keybind` (e.g. `"rightclick"` or `"ctrl+shift+s"`), optional `showDot` (defaults to `true`) and `dotColor` (defaults to `#1e90ff`, 2000ms run-out on the top-right menu button), and `run(ctx)`.
+
+To enable OpenRouter AI answers in `plugins/openrouter.ts`, set `OPENROUTER_API_KEY` or copy `plugins/openrouter.local.example.json` to `plugins/openrouter.local.json` with your key.
 
 ## Limitations
 

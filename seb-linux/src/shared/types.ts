@@ -52,6 +52,13 @@ export interface PluginCursorPosition {
   y: number;
 }
 
+export interface PluginRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface PluginRenderOptions {
   text?: string;
   html?: string;
@@ -63,6 +70,7 @@ export interface PluginRenderOptions {
   width?: number;
   height?: number;
   dismissOn?: "cursor-move" | "timeout" | "manual";
+  clearMarkersOnDismiss?: boolean;
   durationMs?: number;
 }
 
@@ -76,9 +84,12 @@ export interface SebPluginRunResult {
 export interface SebPluginContext {
   keybind: string;
   cursor: PluginCursorPosition | null;
-  captureScreenshot: () => Promise<Buffer>;
+  shared: Map<string, unknown>;
+  captureScreenshot: (rect?: PluginRect) => Promise<Buffer>;
   renderOverlay: (options: PluginRenderOptions) => Promise<void>;
   clearOverlay: () => void;
+  addMarker: (pos: PluginCursorPosition) => Promise<void>;
+  clearMarkers: () => void;
   getPicturesDir: () => string;
   getDownloadsDir: () => string;
   getUserDataDir: () => string;
@@ -88,6 +99,7 @@ export interface SebPluginContext {
 export interface SebPlugin {
   name?: string;
   keybind: string;
+  order?: number;
   showDot?: boolean;
   dotColor?: string;
   dotDurationMs?: number;

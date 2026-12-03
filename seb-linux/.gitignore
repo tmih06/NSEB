@@ -6,3 +6,4 @@ build/
 *.log
 *.AppImage
 *.deb
+plugins/*.local.json

@@ -9,11 +9,22 @@ interface CursorMovePayload {
   movementY: number;
 }
 
+const MARKER_VIEW_SIZE = 14;
+const MARKER_HTML = `<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8" /></head>
+<body style="margin:0;padding:0;background:transparent;overflow:hidden;width:14px;height:14px;display:flex;align-items:center;justify-content:center;pointer-events:none;user-select:none;">
+<span style="display:block;width:8px;height:8px;border-radius:9999px;background:#000000;box-shadow:0 0 0 1px rgba(255,255,255,0.85);"></span>
+</body>
+</html>`;
+
 export class OverlayManager {
   private view: WebContentsView | null = null;
+  private markerViews: WebContentsView[] = [];
   private getWindow: () => BrowserWindow | null;
   private cursorPreloadPath: string;
   private dismissMode: "cursor-move" | "timeout" | "manual" | null = null;
+  private clearMarkersOnDismiss = false;
   private dismissTimer: ReturnType<typeof setTimeout> | null = null;
   private cursorPollTimer: ReturnType<typeof setInterval> | null = null;
   private initialScreenCursor: { x: number; y: number } | null = null;
@@ -79,6 +90,52 @@ export class OverlayManager {
     this.lastMovedCoords = { x: payload.screenX, y: payload.screenY };
   }
 
+  async addMarker(pos: PluginCursorPosition): Promise<void> {
+    const win = this.getWindow();
+    if (!win || win.isDestroyed()) return;
+
+    const marker = new WebContentsView({
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false,
+        transparent: true,
+      },
+    });
+    marker.setBackgroundColor("#00000000");
+    await marker.webContents.loadURL(
+      `data:text/html;charset=utf-8,${encodeURIComponent(MARKER_HTML)}`,
+    );
+    if (win.isDestroyed()) return;
+
+    const [winW, winH] = win.getContentSize();
+    const half = Math.floor(MARKER_VIEW_SIZE / 2);
+    const x = Math.max(0, Math.min(Math.max(0, winW - MARKER_VIEW_SIZE), Math.round(pos.x - half)));
+    const y = Math.max(0, Math.min(Math.max(0, winH - MARKER_VIEW_SIZE), Math.round(pos.y - half)));
+
+    win.contentView.addChildView(marker);
+    marker.setBounds({ x, y, width: MARKER_VIEW_SIZE, height: MARKER_VIEW_SIZE });
+    marker.setVisible(true);
+    this.markerViews.push(marker);
+  }
+
+  clearMarkers(): void {
+    const win = this.getWindow();
+    for (const marker of this.markerViews) {
+      if (win && !win.isDestroyed()) {
+        try {
+          win.contentView.removeChildView(marker);
+        } catch {
+          // Ignore already detached marker.
+        }
+      }
+      if (!marker.webContents.isDestroyed()) {
+        marker.webContents.close({ waitForBeforeUnload: false });
+      }
+    }
+    this.markerViews = [];
+  }
+
   async show(
     options: PluginRenderOptions,
     cursor: PluginCursorPosition | null,
@@ -112,6 +169,7 @@ export class OverlayManager {
     this.visible = true;
     this.lastMovedCoords = null;
     this.initialScreenCursor = screen.getCursorScreenPoint();
+    this.clearMarkersOnDismiss = !!options.clearMarkersOnDismiss;
     this.dismissMode =
       options.dismissOn ?? (options.durationMs ? "timeout" : "cursor-move");
 
@@ -137,26 +195,34 @@ export class OverlayManager {
 
   clear(): void {
     this.clearTimers();
+    const shouldClearMarkers = this.clearMarkersOnDismiss;
     this.visible = false;
     this.dismissMode = null;
+    this.clearMarkersOnDismiss = false;
     this.initialScreenCursor = null;
     this.lastMovedCoords = null;
 
-    if (!this.view) return;
-    this.view.setVisible(false);
+    if (this.view) {
+      this.view.setVisible(false);
 
-    const win = this.getWindow();
-    if (win && !win.isDestroyed()) {
-      try {
-        win.contentView.removeChildView(this.view);
-      } catch {
-        // Ignore if already detached.
+      const win = this.getWindow();
+      if (win && !win.isDestroyed()) {
+        try {
+          win.contentView.removeChildView(this.view);
+        } catch {
+          // Ignore if already detached.
+        }
       }
+    }
+
+    if (shouldClearMarkers) {
+      this.clearMarkers();
     }
   }
 
   dispose(): void {
     this.clear();
+    this.clearMarkers();
     ipcMain.removeListener("plugin-cursor-moved", this.onCursorMovedBound);
     if (this.view && !this.view.webContents.isDestroyed()) {
       this.view.webContents.close({ waitForBeforeUnload: false });

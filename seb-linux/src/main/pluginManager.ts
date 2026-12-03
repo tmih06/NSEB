@@ -132,7 +132,9 @@ export class PluginManager {
       }
     }
 
-    this.plugins = Array.from(byId.values());
+    this.plugins = Array.from(byId.values()).sort(
+      (a, b) => (a.plugin.order ?? 0) - (b.plugin.order ?? 0) || a.id.localeCompare(b.id),
+    );
     return this.plugins;
   }
 

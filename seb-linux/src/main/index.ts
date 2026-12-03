@@ -16,12 +16,13 @@ import { SebSession } from "./session";
 import { SebServerClient, type SebExamRecord, type ServerInstruction } from "./serverClient";
 import * as configParser from "./configParser";
 import * as appState from "./appState";
-import { compositeBgra } from "./screenshot";
+import { compositeBgra, scaleAndClampRect } from "./screenshot";
 import { PluginManager } from "./pluginManager";
 import { OverlayManager } from "./overlayManager";
 import type {
   ActionResult,
   JoinExamPayload,
+  PluginRect,
   ShellAction,
   ShellState,
 } from "../shared/types";
@@ -157,6 +158,7 @@ function createMainWindow(): void {
   mainWindow.on("close", () => {
     shellLoaded = false;
     overlayManager?.clear();
+    overlayManager?.clearMarkers();
     disposeExamView();
   });
   mainWindow.on("closed", () => {
@@ -406,19 +408,21 @@ async function runShellAction(action: ShellAction): Promise<ShellState> {
 
 let pluginManager: PluginManager | null = null;
 let overlayManager: OverlayManager | null = null;
+const pluginSharedState = new Map<string, unknown>();
 
-async function capturePagePng(): Promise<Buffer> {
+async function capturePagePng(rect?: PluginRect): Promise<Buffer> {
   if (!mainWindow || mainWindow.isDestroyed()) {
     throw new Error("Window is not ready");
   }
 
   const baseImg = await mainWindow.webContents.capturePage();
   const baseSize = baseImg.getSize();
+  const [contentW, contentH] = mainWindow.getContentSize();
+  let fullImage = baseImg;
 
   if (examView && examView.webContents && !examView.webContents.isDestroyed()) {
     const viewImg = await examView.webContents.capturePage();
     const viewSize = viewImg.getSize();
-    const [contentW, contentH] = mainWindow.getContentSize();
     const composited = compositeBgra(
       baseImg.toBitmap(),
       baseSize,
@@ -427,10 +431,15 @@ async function capturePagePng(): Promise<Buffer> {
       { width: contentW, height: contentH },
       examView.getBounds(),
     );
-    return nativeImage.createFromBitmap(composited, baseSize).toPNG();
+    fullImage = nativeImage.createFromBitmap(composited, baseSize);
   }
 
-  return baseImg.toPNG();
+  if (rect) {
+    const crop = scaleAndClampRect(rect, { width: contentW, height: contentH }, baseSize);
+    return fullImage.crop(crop).toPNG();
+  }
+
+  return fullImage.toPNG();
 }
 
 function initPlugins(): void {
@@ -443,6 +452,7 @@ function initPlugins(): void {
     ? [process.env.SEB_PLUGINS_DIR]
     : [
         path.join(app.getAppPath(), "plugins"),
+        path.join(app.getPath("appData"), "Safe Exam Browser", "plugins"),
         path.join(app.getPath("userData"), "plugins"),
       ];
 
@@ -451,6 +461,7 @@ function initPlugins(): void {
     createContext: (keybind, pluginName, cursor) => ({
       keybind,
       cursor,
+      shared: pluginSharedState,
       captureScreenshot: capturePagePng,
       renderOverlay: async (options) => {
         if (overlayManager) {
@@ -459,6 +470,14 @@ function initPlugins(): void {
       },
       clearOverlay: () => {
         overlayManager?.clear();
+      },
+      addMarker: async (pos) => {
+        if (overlayManager) {
+          await overlayManager.addMarker(pos);
+        }
+      },
+      clearMarkers: () => {
+        overlayManager?.clearMarkers();
       },
       getPicturesDir: () => app.getPath("pictures") || app.getPath("downloads") || os.homedir(),
       getDownloadsDir: () => app.getPath("downloads") || os.homedir(),

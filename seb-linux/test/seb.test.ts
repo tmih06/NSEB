@@ -6,11 +6,24 @@ import zlib from "zlib";
 import { SebSession } from "../src/main/session";
 import * as crypto from "../src/main/crypto";
 import * as configParser from "../src/main/configParser";
-import { compositeBgra } from "../src/main/screenshot";
+import { compositeBgra, scaleAndClampRect } from "../src/main/screenshot";
 import { DEFAULT_DOT_COLOR, DEFAULT_DOT_DURATION_MS, PluginManager } from "../src/main/pluginManager";
 import { buildOverlayHtml, computeOverlayBounds } from "../src/main/overlayHelpers";
-import screenshotPlugin, { formatScreenshotFilename } from "../plugins/screenshot";
-import type { PluginDotEvent, PluginRenderOptions } from "../src/shared/types";
+import screenshotPlugin, {
+  formatScreenshotFilename,
+  rectFromTwoPoints,
+} from "../plugins/screenshot";
+import openRouterPlugin, {
+  cleanAiAnswer,
+  DEFAULT_OPENROUTER_PROMPT,
+  resolveOpenRouterConfig,
+} from "../plugins/openrouter";
+import type {
+  PluginCursorPosition,
+  PluginDotEvent,
+  PluginRect,
+  PluginRenderOptions,
+} from "../src/shared/types";
 
 const EXAMPLE_SEB_PATH = path.join(import.meta.dir, "example.seb");
 
@@ -237,24 +250,42 @@ describe("Screenshot", () => {
     expect(out[p33]).toBe(0x11);
   });
 
-  test("exported screenshot plugin saves PNG on rightclick", async () => {
+  test("exported screenshot plugin uses 2 rightclicks to mark, crop, and save PNG", async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "seb-shot-"));
+    const tmpPluginsDir = fs.mkdtempSync(path.join(os.tmpdir(), "seb-shot-plug-"));
     const prevEnv = process.env.SEB_SCREENSHOT_DIR;
     process.env.SEB_SCREENSHOT_DIR = tmpDir;
     try {
+      fs.copyFileSync(
+        path.resolve(import.meta.dir, "../plugins/screenshot.ts"),
+        path.join(tmpPluginsDir, "screenshot.ts"),
+      );
       expect(screenshotPlugin.keybind).toBe("rightclick");
       const dots: PluginDotEvent[] = [];
-      const rendered: Array<{ options: PluginRenderOptions; cursor: { x: number; y: number } | null }> = [];
+      const markers: PluginCursorPosition[] = [];
+      const capturedRects: Array<PluginRect | undefined> = [];
+      const shared = new Map<string, unknown>();
+      const rendered: Array<{ options: PluginRenderOptions; cursor: PluginCursorPosition | null }> = [];
       const manager = new PluginManager({
-        pluginDirs: [path.resolve(import.meta.dir, "../plugins")],
+        pluginDirs: [tmpPluginsDir],
         createContext: (keybind, _name, cursor) => ({
           keybind,
           cursor,
-          captureScreenshot: async () => Buffer.from("fake-png"),
+          shared,
+          captureScreenshot: async (rect) => {
+            capturedRects.push(rect);
+            return Buffer.from("fake-png");
+          },
           renderOverlay: async (options) => {
             rendered.push({ options, cursor });
           },
           clearOverlay: () => {},
+          addMarker: async (pos) => {
+            markers.push(pos);
+          },
+          clearMarkers: () => {
+            markers.length = 0;
+          },
           getPicturesDir: () => tmpDir,
           getDownloadsDir: () => tmpDir,
           getUserDataDir: () => tmpDir,
@@ -266,8 +297,23 @@ describe("Screenshot", () => {
       const loaded = manager.loadPlugins();
       expect(loaded.some((p) => p.id === "screenshot")).toBe(true);
 
-      const handled = await manager.triggerKeybind("rightclick", { x: 320, y: 240 });
-      expect(handled).toBe(true);
+      // 1st right-click: places first black point, waits for 2nd click
+      await manager.triggerKeybind("rightclick", { x: 100, y: 120 });
+      expect(markers).toEqual([{ x: 100, y: 120 }]);
+      expect(fs.readdirSync(tmpDir)).toHaveLength(0);
+      expect(dots).toHaveLength(0);
+      expect(shared.get("selectionPending")).toBe(true);
+
+      // 2nd right-click: places second black point, crops rectangle, saves PNG
+      await manager.triggerKeybind("rightclick", { x: 420, y: 360 });
+      expect(markers).toEqual([
+        { x: 100, y: 120 },
+        { x: 420, y: 360 },
+      ]);
+      expect(capturedRects).toEqual([{ x: 100, y: 120, width: 320, height: 240 }]);
+      expect(shared.get("selectionPending")).toBe(false);
+      expect(Buffer.isBuffer(shared.get("lastCropPng"))).toBe(true);
+
       const files = fs.readdirSync(tmpDir);
       expect(files).toHaveLength(1);
       expect(files[0]).toMatch(/^seb-screenshot-.*\.png$/);
@@ -278,15 +324,30 @@ describe("Screenshot", () => {
             text: "screenshot taken",
             position: "cursor",
             dismissOn: "cursor-move",
+            clearMarkersOnDismiss: true,
           },
-          cursor: { x: 320, y: 240 },
+          cursor: { x: 420, y: 360 },
         },
       ]);
     } finally {
       if (prevEnv === undefined) delete process.env.SEB_SCREENSHOT_DIR;
       else process.env.SEB_SCREENSHOT_DIR = prevEnv;
       fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(tmpPluginsDir, { recursive: true, force: true });
     }
+  });
+
+  test("rectFromTwoPoints and scaleAndClampRect compute scaled crop rectangle", () => {
+    const r = rectFromTwoPoints({ x: 300, y: 400 }, { x: 100, y: 150 });
+    expect(r).toEqual({ x: 100, y: 150, width: 200, height: 250 });
+    expect(rectFromTwoPoints({ x: 10, y: 10 }, { x: 11, y: 12 })).toBeUndefined();
+
+    const scaled = scaleAndClampRect(
+      { x: 100, y: 150, width: 200, height: 250 },
+      { width: 800, height: 600 },
+      { width: 1600, height: 1200 },
+    );
+    expect(scaled).toEqual({ x: 200, y: 300, width: 400, height: 500 });
   });
 });
 
@@ -313,16 +374,20 @@ describe("Plugins", () => {
 
       const dots: PluginDotEvent[] = [];
       const rendered: PluginRenderOptions[] = [];
+      const shared = new Map<string, unknown>();
       const manager = new PluginManager({
         pluginDirs: [tmpDir],
         createContext: (keybind, _name, cursor) => ({
           keybind,
           cursor,
+          shared,
           captureScreenshot: async () => Buffer.alloc(0),
           renderOverlay: async (options) => {
             rendered.push(options);
           },
           clearOverlay: () => {},
+          addMarker: async () => {},
+          clearMarkers: () => {},
           getPicturesDir: () => tmpDir,
           getDownloadsDir: () => tmpDir,
           getUserDataDir: () => tmpDir,
@@ -369,5 +434,108 @@ describe("Plugins", () => {
 
     const custom = buildOverlayHtml({ html: '<div id="custom-badge">OK</div>' });
     expect(custom).toContain('<div id="custom-badge">OK</div>');
+  });
+
+  test("computeOverlayBounds scales height for multi-line answers", () => {
+    const single = computeOverlayBounds(
+      { text: "A", position: "cursor" },
+      { x: 400, y: 200 },
+      { width: 1280, height: 800 },
+    );
+    const multi = computeOverlayBounds(
+      { text: "1. B\n2. True\n3. 42", position: "cursor" },
+      { x: 400, y: 200 },
+      { width: 1280, height: 800 },
+    );
+    expect(multi.height).toBeGreaterThan(single.height);
+  });
+
+  test("openrouter plugin cleans multi-line answers and resolves local config", () => {
+    const raw = "```\n1. B\n\n2. 42\n3. True\n```";
+    expect(cleanAiAnswer(raw)).toBe("1. B\n2. 42\n3. True");
+    expect(DEFAULT_OPENROUTER_PROMPT.length).toBeLessThan(120);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "seb-or-"));
+    try {
+      fs.writeFileSync(
+        path.join(tmpDir, "openrouter.local.json"),
+        JSON.stringify({ apiKey: "sk-test-123", model: "openai/gpt-4o-mini" }),
+      );
+      const prevKey = process.env.OPENROUTER_API_KEY;
+      const prevModel = process.env.OPENROUTER_MODEL;
+      delete process.env.OPENROUTER_API_KEY;
+      delete process.env.OPENROUTER_MODEL;
+      try {
+        const cfg = resolveOpenRouterConfig(tmpDir, tmpDir);
+        expect(cfg.apiKey).toBe("sk-test-123");
+        expect(cfg.model).toBe("openai/gpt-4o-mini");
+        expect(cfg.prompt).toBe(DEFAULT_OPENROUTER_PROMPT);
+      } finally {
+        if (prevKey !== undefined) process.env.OPENROUTER_API_KEY = prevKey;
+        if (prevModel !== undefined) process.env.OPENROUTER_MODEL = prevModel;
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("openRouterPlugin sends screenshot + prompt and renders compact answer", async () => {
+    const prevKey = process.env.OPENROUTER_API_KEY;
+    const prevFetch = globalThis.fetch;
+    process.env.OPENROUTER_API_KEY = "sk-or-test-key";
+
+    let capturedRequest: { url: string; body: Record<string, unknown>; auth: string | null } | null = null;
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      capturedRequest = {
+        url: String(url),
+        auth: headers.get("Authorization"),
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      };
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: "1. 56\n2. Tokyo" } }],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    const rendered: PluginRenderOptions[] = [];
+    const shared = new Map<string, unknown>();
+    shared.set("lastCropPng", Buffer.from("cropped-png-bytes"));
+    try {
+      await openRouterPlugin.run({
+        keybind: "rightclick",
+        cursor: { x: 150, y: 100 },
+        shared,
+        captureScreenshot: async () => Buffer.from("full-png-bytes"),
+        renderOverlay: async (opts) => {
+          rendered.push(opts);
+        },
+        clearOverlay: () => {},
+        addMarker: async () => {},
+        clearMarkers: () => {},
+        getPicturesDir: () => "/tmp",
+        getDownloadsDir: () => "/tmp",
+        getUserDataDir: () => "/tmp/nonexistent-seb-test-dir",
+        log: () => {},
+      });
+
+      expect(capturedRequest).not.toBeNull();
+      expect(capturedRequest!.url).toBe("https://openrouter.ai/api/v1/chat/completions");
+      expect(capturedRequest!.auth).toBe("Bearer sk-or-test-key");
+      expect(rendered).toEqual([
+        {
+          text: "1. 56\n2. Tokyo",
+          position: "cursor",
+          dismissOn: "cursor-move",
+          clearMarkersOnDismiss: true,
+        },
+      ]);
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevKey === undefined) delete process.env.OPENROUTER_API_KEY;
+      else process.env.OPENROUTER_API_KEY = prevKey;
+    }
   });
 });
