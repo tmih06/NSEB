@@ -1,11 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import zlib from "zlib";
 import { SebSession } from "../src/main/session";
 import * as crypto from "../src/main/crypto";
 import * as configParser from "../src/main/configParser";
-import { compositeBgra, formatScreenshotFilename } from "../src/main/screenshot";
+import { compositeBgra } from "../src/main/screenshot";
+import { DEFAULT_DOT_COLOR, DEFAULT_DOT_DURATION_MS, PluginManager } from "../src/main/pluginManager";
+import screenshotPlugin, { formatScreenshotFilename } from "../plugins/screenshot";
+import type { PluginDotEvent } from "../src/shared/types";
 
 const EXAMPLE_SEB_PATH = path.join(import.meta.dir, "example.seb");
 
@@ -230,5 +234,90 @@ describe("Screenshot", () => {
     // Outside overlay at (3,3) remains base (0x11)
     const p33 = (3 * 4 + 3) * 4;
     expect(out[p33]).toBe(0x11);
+  });
+
+  test("exported screenshot plugin saves PNG on rightclick", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "seb-shot-"));
+    const prevEnv = process.env.SEB_SCREENSHOT_DIR;
+    process.env.SEB_SCREENSHOT_DIR = tmpDir;
+    try {
+      expect(screenshotPlugin.keybind).toBe("rightclick");
+      const dots: PluginDotEvent[] = [];
+      const manager = new PluginManager({
+        pluginDirs: [path.resolve(import.meta.dir, "../plugins")],
+        createContext: (keybind) => ({
+          keybind,
+          captureScreenshot: async () => Buffer.from("fake-png"),
+          getPicturesDir: () => tmpDir,
+          getDownloadsDir: () => tmpDir,
+          getUserDataDir: () => tmpDir,
+          log: () => {},
+        }),
+        onDot: (event) => dots.push(event),
+      });
+
+      const loaded = manager.loadPlugins();
+      expect(loaded.some((p) => p.id === "screenshot")).toBe(true);
+
+      const handled = await manager.triggerKeybind("rightclick");
+      expect(handled).toBe(true);
+      const files = fs.readdirSync(tmpDir);
+      expect(files).toHaveLength(1);
+      expect(files[0]).toMatch(/^seb-screenshot-.*\.png$/);
+      expect(dots).toEqual([{ color: DEFAULT_DOT_COLOR, durationMs: DEFAULT_DOT_DURATION_MS }]);
+    } finally {
+      if (prevEnv === undefined) delete process.env.SEB_SCREENSHOT_DIR;
+      else process.env.SEB_SCREENSHOT_DIR = prevEnv;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Plugins", () => {
+  test("shows default dot color and allows custom plugin dotColor overrides", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "seb-plugins-"));
+    try {
+      fs.writeFileSync(
+        path.join(tmpDir, "01-default.js"),
+        `module.exports = { keybind: "rightclick", run() {} };`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "02-static-color.js"),
+        `module.exports = { keybind: "rightclick", dotColor: "#22c55e", dotDurationMs: 1500, run() {} };`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "03-dynamic-color.js"),
+        `module.exports = { keybind: "rightclick", dotColor: "#ef4444", run() { return { dotColor: "#eab308" }; } };`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "04-silent.js"),
+        `module.exports = { keybind: "rightclick", showDot: false, run() {} };`,
+      );
+
+      const dots: PluginDotEvent[] = [];
+      const manager = new PluginManager({
+        pluginDirs: [tmpDir],
+        createContext: (keybind) => ({
+          keybind,
+          captureScreenshot: async () => Buffer.alloc(0),
+          getPicturesDir: () => tmpDir,
+          getDownloadsDir: () => tmpDir,
+          getUserDataDir: () => tmpDir,
+          log: () => {},
+        }),
+        onDot: (event) => dots.push(event),
+      });
+
+      manager.loadPlugins();
+      await manager.triggerKeybind("rightclick");
+
+      expect(dots).toEqual([
+        { color: DEFAULT_DOT_COLOR, durationMs: DEFAULT_DOT_DURATION_MS },
+        { color: "#22c55e", durationMs: 1500 },
+        { color: "#eab308", durationMs: DEFAULT_DOT_DURATION_MS },
+      ]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

@@ -16,11 +16,11 @@ import { SebSession } from "./session";
 import { SebServerClient, type SebExamRecord, type ServerInstruction } from "./serverClient";
 import * as configParser from "./configParser";
 import * as appState from "./appState";
-import { compositeBgra, formatScreenshotFilename } from "./screenshot";
+import { compositeBgra } from "./screenshot";
+import { PluginManager } from "./pluginManager";
 import type {
   ActionResult,
   JoinExamPayload,
-  ScreenshotResult,
   ShellAction,
   ShellState,
 } from "../shared/types";
@@ -135,7 +135,7 @@ function createMainWindow(): void {
     }
   });
 
-  wireScreenshotOnRightClick(mainWindow.webContents);
+  pluginManager?.attachWebContents(mainWindow.webContents);
 
   mainWindow.webContents.on("did-finish-load", () => {
     shellLoaded = true;
@@ -206,7 +206,7 @@ function updateExamViewBounds(): void {
 function wireExamViewEvents(webContents: WebContents): void {
   const syncState = () => sendShellState();
 
-  wireScreenshotOnRightClick(webContents);
+  pluginManager?.attachWebContents(webContents);
   webContents.on("did-start-loading", syncState);
   webContents.on("did-stop-loading", syncState);
   webContents.on("did-navigate", syncState);
@@ -397,71 +397,64 @@ async function runShellAction(action: ShellAction): Promise<ShellState> {
   return buildShellState();
 }
 
-function getScreenshotDir(): string {
-  if (process.env.SEB_SCREENSHOT_DIR) {
-    return process.env.SEB_SCREENSHOT_DIR;
-  }
-  const baseDir = app.getPath("pictures") || app.getPath("downloads") || os.homedir();
-  return path.join(baseDir, "NSEB");
-}
+let pluginManager: PluginManager | null = null;
 
-let screenshotInFlight = false;
-
-async function captureAndSaveScreenshot(): Promise<ScreenshotResult> {
+async function capturePagePng(): Promise<Buffer> {
   if (!mainWindow || mainWindow.isDestroyed()) {
-    return { success: false, error: "Window is not ready" };
+    throw new Error("Window is not ready");
   }
 
-  try {
-    const baseImg = await mainWindow.webContents.capturePage();
-    const baseSize = baseImg.getSize();
-    let pngBuffer: Buffer;
+  const baseImg = await mainWindow.webContents.capturePage();
+  const baseSize = baseImg.getSize();
 
-    if (examView && examView.webContents && !examView.webContents.isDestroyed()) {
-      const viewImg = await examView.webContents.capturePage();
-      const viewSize = viewImg.getSize();
-      const [contentW, contentH] = mainWindow.getContentSize();
-      const composited = compositeBgra(
-        baseImg.toBitmap(),
-        baseSize,
-        viewImg.toBitmap(),
-        viewSize,
-        { width: contentW, height: contentH },
-        examView.getBounds(),
-      );
-      pngBuffer = nativeImage.createFromBitmap(composited, baseSize).toPNG();
-    } else {
-      pngBuffer = baseImg.toPNG();
-    }
-
-    const outDir = getScreenshotDir();
-    fs.mkdirSync(outDir, { recursive: true });
-    const filePath = path.join(outDir, formatScreenshotFilename());
-    fs.writeFileSync(filePath, pngBuffer);
-    console.log("[SEB] Screenshot saved:", filePath);
-    return { success: true, filePath };
-  } catch (err) {
-    const message = (err as Error).message || "unknown error";
-    console.warn("[SEB] Failed to save screenshot:", message);
-    return { success: false, error: message };
+  if (examView && examView.webContents && !examView.webContents.isDestroyed()) {
+    const viewImg = await examView.webContents.capturePage();
+    const viewSize = viewImg.getSize();
+    const [contentW, contentH] = mainWindow.getContentSize();
+    const composited = compositeBgra(
+      baseImg.toBitmap(),
+      baseSize,
+      viewImg.toBitmap(),
+      viewSize,
+      { width: contentW, height: contentH },
+      examView.getBounds(),
+    );
+    return nativeImage.createFromBitmap(composited, baseSize).toPNG();
   }
+
+  return baseImg.toPNG();
 }
 
-function wireScreenshotOnRightClick(webContents: WebContents): void {
-  webContents.on("context-menu", (event) => {
-    event.preventDefault();
-    if (screenshotInFlight) return;
-    screenshotInFlight = true;
-    void captureAndSaveScreenshot()
-      .then((result) => {
-        if (shellLoaded && mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send("screenshot-saved", result);
-        }
-      })
-      .finally(() => {
-        screenshotInFlight = false;
-      });
+function initPlugins(): void {
+  const pluginDirs = process.env.SEB_PLUGINS_DIR
+    ? [process.env.SEB_PLUGINS_DIR]
+    : [
+        path.join(app.getAppPath(), "plugins"),
+        path.join(app.getPath("userData"), "plugins"),
+      ];
+
+  pluginManager = new PluginManager({
+    pluginDirs,
+    createContext: (keybind, pluginName) => ({
+      keybind,
+      captureScreenshot: capturePagePng,
+      getPicturesDir: () => app.getPath("pictures") || app.getPath("downloads") || os.homedir(),
+      getDownloadsDir: () => app.getPath("downloads") || os.homedir(),
+      getUserDataDir: () => app.getPath("userData"),
+      log: (...args: unknown[]) => console.log(`[SEB:${pluginName}]`, ...args),
+    }),
+    onDot: (event) => {
+      if (shellLoaded && mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("plugin-dot", event);
+      }
+    },
   });
+
+  const loaded = pluginManager.loadPlugins();
+  console.log(
+    `[SEB:plugins] Loaded ${loaded.length} plugin(s):`,
+    loaded.map((p) => `${p.id} (${p.plugin.keybind})`).join(", ") || "none",
+  );
 }
 
 function getSebPrefix(buffer: Buffer): string {
@@ -784,6 +777,8 @@ ipcMain.handle("import-seb-config", async (): Promise<ActionResult> => {
 });
 
 app.whenReady().then(async () => {
+  initPlugins();
+
   let startUrl: string | null = null;
   let hasConfig = false;
 

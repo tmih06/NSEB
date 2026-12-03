@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ShellAction, ShellState } from "../shared/types";
-import { Toolbar } from "./components/Toolbar";
+import type { PluginDotEvent, ShellAction, ShellState } from "../shared/types";
+import { Toolbar, type ToolbarDotState } from "./components/Toolbar";
 import { JoinCard } from "./components/JoinCard";
 import { Taskbar } from "./components/Taskbar";
 import { QuitModal } from "./components/QuitModal";
@@ -24,9 +24,10 @@ export default function App() {
   const [initError, setInitError] = useState<string | null>(null);
   const [quitModalOpen, setQuitModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [screenshotPulseKey, setScreenshotPulseKey] = useState(0);
+  const [pluginDot, setPluginDot] = useState<ToolbarDotState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const dotTimerRef = useRef<number | null>(null);
+  const dotSeqRef = useRef(0);
 
   const showToast = useCallback((message: string) => {
     if (toastTimerRef.current !== null) {
@@ -39,15 +40,21 @@ export default function App() {
     }, 2800);
   }, []);
 
-  const triggerScreenshotDot = useCallback(() => {
+  const triggerPluginDot = useCallback((event: PluginDotEvent) => {
     if (dotTimerRef.current !== null) {
       window.clearTimeout(dotTimerRef.current);
     }
-    setScreenshotPulseKey((prev) => prev + 1);
+    const durationMs = event.durationMs > 0 ? event.durationMs : 2000;
+    dotSeqRef.current += 1;
+    setPluginDot({
+      key: dotSeqRef.current,
+      color: event.color || "#1e90ff",
+      durationMs,
+    });
     dotTimerRef.current = window.setTimeout(() => {
-      setScreenshotPulseKey(0);
+      setPluginDot(null);
       dotTimerRef.current = null;
-    }, 2000);
+    }, durationMs);
   }, []);
 
   useEffect(() => {
@@ -58,12 +65,8 @@ export default function App() {
       }
     });
 
-    const unsubscribeScreenshot = window.sebAPI.onScreenshotSaved((result) => {
-      if (result.success) {
-        triggerScreenshotDot();
-      } else {
-        showToast(`Failed to save screenshot: ${result.error || "unknown error"}`);
-      }
+    const unsubscribePluginDot = window.sebAPI.onPluginDot((event) => {
+      triggerPluginDot(event);
     });
 
     window.sebAPI
@@ -78,7 +81,7 @@ export default function App() {
 
     return () => {
       unsubscribeState();
-      unsubscribeScreenshot();
+      unsubscribePluginDot();
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
@@ -86,7 +89,7 @@ export default function App() {
         window.clearTimeout(dotTimerRef.current);
       }
     };
-  }, [showToast, triggerScreenshotDot]);
+  }, [triggerPluginDot]);
 
   const handleShellAction = useCallback(
     async (action: ShellAction) => {
@@ -130,7 +133,7 @@ export default function App() {
       <Toolbar
         examActive={shellState.examActive}
         isLoading={shellState.isLoading}
-        screenshotPulseKey={screenshotPulseKey}
+        pluginDot={pluginDot}
         onAction={(action) => void handleShellAction(action)}
         onQuit={() => void handleQuit()}
       />

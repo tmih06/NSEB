@@ -10,19 +10,6 @@ export interface RectBounds {
   height: number;
 }
 
-export function formatScreenshotFilename(date = new Date()): string {
-  const pad2 = (n: number) => String(n).padStart(2, "0");
-  const pad3 = (n: number) => String(n).padStart(3, "0");
-  const y = date.getFullYear();
-  const mo = pad2(date.getMonth() + 1);
-  const d = pad2(date.getDate());
-  const h = pad2(date.getHours());
-  const mi = pad2(date.getMinutes());
-  const s = pad2(date.getSeconds());
-  const ms = pad3(date.getMilliseconds());
-  return `seb-screenshot-${y}-${mo}-${d}_${h}-${mi}-${s}-${ms}.png`;
-}
-
 /**
  * Composites an overlay BGRA bitmap (e.g. exam WebContentsView) onto a base
  * BGRA bitmap (e.g. mainWindow shell) at the given DIP bounds.

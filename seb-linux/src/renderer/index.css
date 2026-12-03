@@ -50,5 +50,7 @@
 }
 
 .seb-screenshot-dot {
-  animation: screenshot-dot-runout 2s linear forwards;
+  animation-name: screenshot-dot-runout;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
 }

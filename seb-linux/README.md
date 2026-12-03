@@ -59,6 +59,8 @@ Current limitation:
 
 ```
 seb-linux/
+  plugins/
+    screenshot.ts           - Default right-click screenshot plugin script
   scripts/
     build.ts                - Bun + Vite production build
     dev.ts                  - Vite HMR + Electron main auto-reload dev runner
@@ -68,6 +70,8 @@ seb-linux/
       appState.ts           - Singleton session state
       configParser.ts       - .seb file parser (XML plist + binary)
       crypto.ts             - SHA256, HMAC-SHA256, Config Key computation
+      pluginManager.ts      - Keybind-triggered plugin loader and dot notifier
+      screenshot.ts         - Window/WebContentsView bitmap compositor
       serverClient.ts       - SEB Server discovery, OAuth2, handshake, ping
       session.ts            - SEB session state, config key computation
     preload/
@@ -79,6 +83,10 @@ seb-linux/
       types.ts              - Shared TypeScript interfaces
   package.json
 ```
+
+## Plugins
+
+Plugins are `.ts`/`.js` scripts loaded from `seb-linux/plugins/` (and overridden by `~/.config/Safe Exam Browser/plugins/` or `SEB_PLUGINS_DIR`). Each plugin exports `keybind` (e.g. `"rightclick"` or `"ctrl+shift+s"`), optional `showDot` (defaults to `true`) and `dotColor` (defaults to `#1e90ff`, 2000ms run-out on the top-right menu button), and `run(ctx)`.
 
 ## Limitations
 

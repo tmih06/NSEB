@@ -42,10 +42,35 @@ export interface SebServerInfo {
   machineName: string;
 }
 
-export interface ScreenshotResult {
-  success: boolean;
-  filePath?: string;
-  error?: string;
+export interface PluginDotEvent {
+  color: string;
+  durationMs: number;
+}
+
+export interface SebPluginRunResult {
+  showDot?: boolean;
+  dotColor?: string;
+  dotDurationMs?: number;
+}
+
+export interface SebPluginContext {
+  keybind: string;
+  captureScreenshot: () => Promise<Buffer>;
+  getPicturesDir: () => string;
+  getDownloadsDir: () => string;
+  getUserDataDir: () => string;
+  log: (...args: unknown[]) => void;
+}
+
+export interface SebPlugin {
+  name?: string;
+  keybind: string;
+  showDot?: boolean;
+  dotColor?: string;
+  dotDurationMs?: number;
+  run: (
+    ctx: SebPluginContext,
+  ) => Promise<SebPluginRunResult | void> | SebPluginRunResult | void;
 }
 
 export interface SebApi {
@@ -53,7 +78,7 @@ export interface SebApi {
   onUrlUpdate: (cb: (url: string) => void) => () => void;
   getShellState: () => Promise<ShellState>;
   onShellState: (cb: (state: ShellState) => void) => () => void;
-  onScreenshotSaved: (cb: (result: ScreenshotResult) => void) => () => void;
+  onPluginDot: (cb: (event: PluginDotEvent) => void) => () => void;
   runShellAction: (action: ShellAction) => Promise<ShellState>;
   sendLog: (msg: string) => Promise<void>;
   tryQuit: (password: string) => Promise<boolean>;
