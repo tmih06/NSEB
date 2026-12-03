@@ -48,6 +48,14 @@ const pendingInstructionConfirms: string[] = [];
 
 const SEB_REQUEST_HASH = "X-SafeExamBrowser-RequestHash";
 const SEB_CONFIG_KEY_HASH = "X-SafeExamBrowser-ConfigKeyHash";
+
+// Windows client spoof on Linux: exam servers allow-list SEB by OS/version and
+// read the browser UA; Linux clients get rejected.
+const SHOULD_SPOOF_WINDOWS_UA = process.platform === "linux";
+const SPOOF_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 SEB/3.6.0.517";
+const SPOOF_OS_NAME = "Windows 10 Pro";
+const SPOOF_SEB_VERSION = "3.6.0.517";
 const ENCRYPTED_SEB_PREFIXES = configParser.ENCRYPTED_BLOCK_PREFIXES;
 const SHELL_TOOLBAR_HEIGHT = 42;
 const SHELL_TASKBAR_HEIGHT = 40;
@@ -73,6 +81,11 @@ function installSebHeaders(webContents: WebContents): void {
         if (ck) details.requestHeaders[SEB_CONFIG_KEY_HASH] = ck;
         if (sebSession.userAgent) {
           details.requestHeaders["User-Agent"] = sebSession.userAgent;
+        } else if (SHOULD_SPOOF_WINDOWS_UA) {
+          details.requestHeaders["User-Agent"] = SPOOF_UA;
+        }
+        if (SHOULD_SPOOF_WINDOWS_UA) {
+          details.requestHeaders["Sec-CH-UA-Platform"] = '"Windows"';
         }
       }
       callback({ requestHeaders: details.requestHeaders });
@@ -233,6 +246,12 @@ function ensureExamView(): WebContentsView {
   });
 
   installSebHeaders(examView.webContents);
+  // setUserAgent also fixes navigator.userAgent inside the page, which the
+  // header rewrite in installSebHeaders cannot reach.
+  const effectiveUa = appState.getSession()?.userAgent || (SHOULD_SPOOF_WINDOWS_UA ? SPOOF_UA : null);
+  if (effectiveUa) {
+    examView.webContents.setUserAgent(effectiveUa);
+  }
   wireExamViewEvents(examView.webContents);
 
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -567,9 +586,10 @@ async function bootstrapServerSession(
     clientSecret: serverConfig.clientSecret,
     discoveryEndpoint: serverConfig.apiDiscovery,
     pingInterval: serverConfig.pingInterval,
-    sebVersion: serverInfo.sebVersion,
-    osName: serverInfo.osName,
+    sebVersion: SHOULD_SPOOF_WINDOWS_UA ? SPOOF_SEB_VERSION : serverInfo.sebVersion,
+    osName: SHOULD_SPOOF_WINDOWS_UA ? SPOOF_OS_NAME : serverInfo.osName,
     machineName: serverInfo.machineName,
+    userAgent: initialSession.userAgent || (SHOULD_SPOOF_WINDOWS_UA ? SPOOF_UA : null),
   });
 
   const connRes = await client.connect();

@@ -6,6 +6,7 @@ export interface SebServerClientOptions {
   institution?: string;
   sebVersion?: string;
   osName?: string;
+  userAgent?: string | null;
   machineName?: string;
   clientUserId?: string;
   examId?: string;
@@ -63,6 +64,7 @@ export class SebServerClient {
   institution: string;
   sebVersion: string;
   osName: string;
+  userAgent: string | null;
   machineName: string;
   clientUserId: string;
   examId: string;
@@ -85,6 +87,7 @@ export class SebServerClient {
     this.institution = options.institution || "";
     this.sebVersion = options.sebVersion || "0.1.0-linux";
     this.osName = options.osName || os.platform() + " " + os.release();
+    this.userAgent = options.userAgent || null;
     this.machineName = options.machineName || os.hostname();
     this.clientUserId = options.clientUserId || safeUserName();
     this.examId = options.examId || "";
@@ -103,6 +106,7 @@ export class SebServerClient {
       const headers: Record<string, string | number> = {
         "Content-Type": opts.contentType || "application/x-www-form-urlencoded",
         Accept: "application/json, */*",
+        ...(this.userAgent ? { "User-Agent": this.userAgent } : {}),
         ...opts.headers,
       };
 
