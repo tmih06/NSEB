@@ -34,6 +34,21 @@ export async function buildMainAndPreload(): Promise<void> {
     for (const log of preloadResult.logs) console.error(log);
     throw new Error("Failed to build Electron preload script");
   }
+
+  const cursorPreloadResult = await Bun.build({
+    entrypoints: [path.join(rootDir, "src/preload/cursor.ts")],
+    outdir: outElectronDir,
+    naming: "cursorPreload.js",
+    target: "node",
+    format: "cjs",
+    external: ["electron"],
+    sourcemap: "linked",
+  });
+
+  if (!cursorPreloadResult.success) {
+    for (const log of cursorPreloadResult.logs) console.error(log);
+    throw new Error("Failed to build Electron cursor preload script");
+  }
 }
 
 async function main(): Promise<void> {

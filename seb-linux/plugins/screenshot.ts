@@ -29,6 +29,12 @@ const screenshotPlugin: SebPlugin = {
     const filePath = path.join(outDir, formatScreenshotFilename());
     fs.writeFileSync(filePath, pngBuffer);
     ctx.log("Saved screenshot:", filePath);
+
+    await ctx.renderOverlay({
+      text: "screenshot taken",
+      position: "cursor",
+      dismissOn: "cursor-move",
+    });
   },
 };
 

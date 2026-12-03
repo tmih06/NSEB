@@ -47,15 +47,38 @@ export interface PluginDotEvent {
   durationMs: number;
 }
 
+export interface PluginCursorPosition {
+  x: number;
+  y: number;
+}
+
+export interface PluginRenderOptions {
+  text?: string;
+  html?: string;
+  position?: "cursor" | "custom";
+  x?: number;
+  y?: number;
+  offsetX?: number;
+  offsetY?: number;
+  width?: number;
+  height?: number;
+  dismissOn?: "cursor-move" | "timeout" | "manual";
+  durationMs?: number;
+}
+
 export interface SebPluginRunResult {
   showDot?: boolean;
   dotColor?: string;
   dotDurationMs?: number;
+  render?: PluginRenderOptions;
 }
 
 export interface SebPluginContext {
   keybind: string;
+  cursor: PluginCursorPosition | null;
   captureScreenshot: () => Promise<Buffer>;
+  renderOverlay: (options: PluginRenderOptions) => Promise<void>;
+  clearOverlay: () => void;
   getPicturesDir: () => string;
   getDownloadsDir: () => string;
   getUserDataDir: () => string;

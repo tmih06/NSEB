@@ -8,8 +8,9 @@ import * as crypto from "../src/main/crypto";
 import * as configParser from "../src/main/configParser";
 import { compositeBgra } from "../src/main/screenshot";
 import { DEFAULT_DOT_COLOR, DEFAULT_DOT_DURATION_MS, PluginManager } from "../src/main/pluginManager";
+import { buildOverlayHtml, computeOverlayBounds } from "../src/main/overlayHelpers";
 import screenshotPlugin, { formatScreenshotFilename } from "../plugins/screenshot";
-import type { PluginDotEvent } from "../src/shared/types";
+import type { PluginDotEvent, PluginRenderOptions } from "../src/shared/types";
 
 const EXAMPLE_SEB_PATH = path.join(import.meta.dir, "example.seb");
 
@@ -243,11 +244,17 @@ describe("Screenshot", () => {
     try {
       expect(screenshotPlugin.keybind).toBe("rightclick");
       const dots: PluginDotEvent[] = [];
+      const rendered: Array<{ options: PluginRenderOptions; cursor: { x: number; y: number } | null }> = [];
       const manager = new PluginManager({
         pluginDirs: [path.resolve(import.meta.dir, "../plugins")],
-        createContext: (keybind) => ({
+        createContext: (keybind, _name, cursor) => ({
           keybind,
+          cursor,
           captureScreenshot: async () => Buffer.from("fake-png"),
+          renderOverlay: async (options) => {
+            rendered.push({ options, cursor });
+          },
+          clearOverlay: () => {},
           getPicturesDir: () => tmpDir,
           getDownloadsDir: () => tmpDir,
           getUserDataDir: () => tmpDir,
@@ -259,12 +266,22 @@ describe("Screenshot", () => {
       const loaded = manager.loadPlugins();
       expect(loaded.some((p) => p.id === "screenshot")).toBe(true);
 
-      const handled = await manager.triggerKeybind("rightclick");
+      const handled = await manager.triggerKeybind("rightclick", { x: 320, y: 240 });
       expect(handled).toBe(true);
       const files = fs.readdirSync(tmpDir);
       expect(files).toHaveLength(1);
       expect(files[0]).toMatch(/^seb-screenshot-.*\.png$/);
       expect(dots).toEqual([{ color: DEFAULT_DOT_COLOR, durationMs: DEFAULT_DOT_DURATION_MS }]);
+      expect(rendered).toEqual([
+        {
+          options: {
+            text: "screenshot taken",
+            position: "cursor",
+            dismissOn: "cursor-move",
+          },
+          cursor: { x: 320, y: 240 },
+        },
+      ]);
     } finally {
       if (prevEnv === undefined) delete process.env.SEB_SCREENSHOT_DIR;
       else process.env.SEB_SCREENSHOT_DIR = prevEnv;
@@ -295,11 +312,17 @@ describe("Plugins", () => {
       );
 
       const dots: PluginDotEvent[] = [];
+      const rendered: PluginRenderOptions[] = [];
       const manager = new PluginManager({
         pluginDirs: [tmpDir],
-        createContext: (keybind) => ({
+        createContext: (keybind, _name, cursor) => ({
           keybind,
+          cursor,
           captureScreenshot: async () => Buffer.alloc(0),
+          renderOverlay: async (options) => {
+            rendered.push(options);
+          },
+          clearOverlay: () => {},
           getPicturesDir: () => tmpDir,
           getDownloadsDir: () => tmpDir,
           getUserDataDir: () => tmpDir,
@@ -316,8 +339,35 @@ describe("Plugins", () => {
         { color: "#22c55e", durationMs: 1500 },
         { color: "#eab308", durationMs: DEFAULT_DOT_DURATION_MS },
       ]);
+      expect(rendered).toHaveLength(0);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  test("computeOverlayBounds places text box under cursor and flips near bottom edge", () => {
+    const under = computeOverlayBounds(
+      { text: "screenshot taken", position: "cursor" },
+      { x: 400, y: 200 },
+      { width: 1280, height: 800 },
+    );
+    expect(under.y).toBe(216);
+    expect(under.x).toBeGreaterThan(300);
+
+    const nearBottom = computeOverlayBounds(
+      { text: "screenshot taken", position: "cursor" },
+      { x: 400, y: 785 },
+      { width: 1280, height: 800 },
+    );
+    expect(nearBottom.y).toBeLessThan(785);
+  });
+
+  test("buildOverlayHtml escapes plain text and preserves custom html", () => {
+    const escaped = buildOverlayHtml({ text: "<script>alert(1)</script>" });
+    expect(escaped).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(escaped).not.toContain("<script>alert(1)</script>");
+
+    const custom = buildOverlayHtml({ html: '<div id="custom-badge">OK</div>' });
+    expect(custom).toContain('<div id="custom-badge">OK</div>');
   });
 });

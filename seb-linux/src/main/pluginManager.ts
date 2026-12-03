@@ -3,6 +3,7 @@ import path from "path";
 import { createRequire } from "module";
 import type { WebContents } from "electron";
 import type {
+  PluginCursorPosition,
   PluginDotEvent,
   SebPlugin,
   SebPluginContext,
@@ -20,7 +21,11 @@ export interface LoadedPlugin {
 
 export interface PluginManagerOptions {
   pluginDirs: string[];
-  createContext: (keybind: string, pluginName: string) => SebPluginContext;
+  createContext: (
+    keybind: string,
+    pluginName: string,
+    cursor: PluginCursorPosition | null,
+  ) => SebPluginContext;
   onDot: (event: PluginDotEvent) => void;
   onError?: (pluginName: string, err: Error) => void;
 }
@@ -75,7 +80,11 @@ function extractPluginExport(mod: unknown): SebPlugin | null {
 
 export class PluginManager {
   private readonly pluginDirs: string[];
-  private readonly createContext: (keybind: string, pluginName: string) => SebPluginContext;
+  private readonly createContext: (
+    keybind: string,
+    pluginName: string,
+    cursor: PluginCursorPosition | null,
+  ) => SebPluginContext;
   private readonly onDot: (event: PluginDotEvent) => void;
   private readonly onError?: (pluginName: string, err: Error) => void;
   private plugins: LoadedPlugin[] = [];
@@ -136,7 +145,10 @@ export class PluginManager {
     return this.plugins.some((entry) => normalizeKeybind(entry.plugin.keybind) === normalized);
   }
 
-  async triggerKeybind(keybind: string): Promise<boolean> {
+  async triggerKeybind(
+    keybind: string,
+    cursor: PluginCursorPosition | null = null,
+  ): Promise<boolean> {
     const normalized = normalizeKeybind(keybind);
     const matching = this.plugins.filter(
       (entry) => normalizeKeybind(entry.plugin.keybind) === normalized,
@@ -149,8 +161,11 @@ export class PluginManager {
       for (const entry of matching) {
         const { id, plugin } = entry;
         try {
-          const ctx = this.createContext(normalized, id);
+          const ctx = this.createContext(normalized, id, cursor);
           const result = (await plugin.run(ctx)) as SebPluginRunResult | void;
+          if (result?.render) {
+            await ctx.renderOverlay(result.render);
+          }
           const showDot = result?.showDot ?? plugin.showDot ?? true;
           if (showDot) {
             const color = result?.dotColor ?? plugin.dotColor ?? DEFAULT_DOT_COLOR;
@@ -171,11 +186,18 @@ export class PluginManager {
     return true;
   }
 
-  attachWebContents(webContents: WebContents): void {
-    webContents.on("context-menu", (event) => {
+  attachWebContents(
+    webContents: WebContents,
+    getOffset: () => PluginCursorPosition = () => ({ x: 0, y: 0 }),
+  ): void {
+    webContents.on("context-menu", (event, params) => {
       if (!this.hasKeybind("rightclick")) return;
       event.preventDefault();
-      void this.triggerKeybind("rightclick");
+      const offset = getOffset();
+      void this.triggerKeybind("rightclick", {
+        x: params.x + offset.x,
+        y: params.y + offset.y,
+      });
     });
 
     webContents.on("before-input-event", (event, input) => {
@@ -183,7 +205,7 @@ export class PluginManager {
       const accel = formatInputAccelerator(input);
       if (!accel || !this.hasKeybind(accel)) return;
       event.preventDefault();
-      void this.triggerKeybind(accel);
+      void this.triggerKeybind(accel, null);
     });
   }
 }

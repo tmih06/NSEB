@@ -18,6 +18,7 @@ import * as configParser from "./configParser";
 import * as appState from "./appState";
 import { compositeBgra } from "./screenshot";
 import { PluginManager } from "./pluginManager";
+import { OverlayManager } from "./overlayManager";
 import type {
   ActionResult,
   JoinExamPayload,
@@ -155,6 +156,7 @@ function createMainWindow(): void {
   mainWindow.on("leave-full-screen", updateExamViewBounds);
   mainWindow.on("close", () => {
     shellLoaded = false;
+    overlayManager?.clear();
     disposeExamView();
   });
   mainWindow.on("closed", () => {
@@ -206,7 +208,11 @@ function updateExamViewBounds(): void {
 function wireExamViewEvents(webContents: WebContents): void {
   const syncState = () => sendShellState();
 
-  pluginManager?.attachWebContents(webContents);
+  pluginManager?.attachWebContents(webContents, () => {
+    if (!examView) return { x: 0, y: 0 };
+    const b = examView.getBounds();
+    return { x: b.x, y: b.y };
+  });
   webContents.on("did-start-loading", syncState);
   webContents.on("did-stop-loading", syncState);
   webContents.on("did-navigate", syncState);
@@ -239,6 +245,7 @@ function ensureExamView(): WebContentsView {
 
   examView = new WebContentsView({
     webPreferences: {
+      preload: path.join(app.getAppPath(), "dist-electron/cursorPreload.js"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
@@ -398,6 +405,7 @@ async function runShellAction(action: ShellAction): Promise<ShellState> {
 }
 
 let pluginManager: PluginManager | null = null;
+let overlayManager: OverlayManager | null = null;
 
 async function capturePagePng(): Promise<Buffer> {
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -426,6 +434,11 @@ async function capturePagePng(): Promise<Buffer> {
 }
 
 function initPlugins(): void {
+  overlayManager = new OverlayManager(
+    () => mainWindow,
+    path.join(app.getAppPath(), "dist-electron/cursorPreload.js"),
+  );
+
   const pluginDirs = process.env.SEB_PLUGINS_DIR
     ? [process.env.SEB_PLUGINS_DIR]
     : [
@@ -435,9 +448,18 @@ function initPlugins(): void {
 
   pluginManager = new PluginManager({
     pluginDirs,
-    createContext: (keybind, pluginName) => ({
+    createContext: (keybind, pluginName, cursor) => ({
       keybind,
+      cursor,
       captureScreenshot: capturePagePng,
+      renderOverlay: async (options) => {
+        if (overlayManager) {
+          await overlayManager.show(options, cursor);
+        }
+      },
+      clearOverlay: () => {
+        overlayManager?.clear();
+      },
       getPicturesDir: () => app.getPath("pictures") || app.getPath("downloads") || os.homedir(),
       getDownloadsDir: () => app.getPath("downloads") || os.homedir(),
       getUserDataDir: () => app.getPath("userData"),
@@ -805,6 +827,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("before-quit", () => {
+  overlayManager?.dispose();
   clearServerPingTimer();
   if (sebServerClient) {
     sebServerClient.disconnect().catch((err: Error) => {
