@@ -1,4 +1,4 @@
-const zlib = require("zlib");
+import zlib from "zlib";
 
 // Canonical 4-character SEB binary block prefixes — matches seb-mac/seb-win/seb-server.
 //   pswd : password-encrypted
@@ -6,106 +6,119 @@ const zlib = require("zlib");
 //   plnd : plain (still gzipped) data
 //   pkhs : public key hash (asymmetric)
 //   phsk : public key hash (symmetric inner)
-const BLOCK_PREFIX = {
+export const BLOCK_PREFIX = {
   Password: "pswd",
   PasswordConfigureClient: "pwcc",
   PlainData: "plnd",
   PublicKey: "pkhs",
   PublicKeySymmetric: "phsk",
-};
+} as const;
 
-const ALL_BLOCK_PREFIXES = new Set(Object.values(BLOCK_PREFIX));
-const ENCRYPTED_BLOCK_PREFIXES = new Set([
+const ALL_BLOCK_PREFIXES = new Set<string>(Object.values(BLOCK_PREFIX));
+export const ENCRYPTED_BLOCK_PREFIXES = new Set<string>([
   BLOCK_PREFIX.Password,
   BLOCK_PREFIX.PasswordConfigureClient,
   BLOCK_PREFIX.PublicKey,
   BLOCK_PREFIX.PublicKeySymmetric,
 ]);
 
-function isGzipBuffer(buf) {
-  return buf && buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
+export type PlistDict = Record<string, unknown>;
+
+export interface LoadedSebConfig {
+  dict: PlistDict;
+  format: "xml" | "binary";
 }
 
-function parseBinaryConfig(buf) {
+function isGzipBuffer(buf: Buffer | null | undefined): boolean {
+  return !!buf && buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b;
+}
+
+function parseBinaryConfig(buf: Buffer): PlistDict | null {
   if (!buf || buf.length < 4) return null;
 
   // SEB ".seb" files are always at least gzipped once on the outside, even for
-  // the "plain" plnd block. Mirrors `compressor.IsCompressed(data) ?
-  // compressor.Decompress(data) : data` from
-  // seb-win-refactoring/SafeExamBrowser.Configuration/DataFormats/BinaryParser.cs.
+  // the "plain" plnd block.
   let working = buf;
   if (isGzipBuffer(working)) {
     try {
       working = zlib.gunzipSync(working);
-    } catch (e) {
+    } catch {
       return null;
     }
   }
 
   if (working.length < 4) return null;
-  const prefix = working.slice(0, 4).toString("ascii");
+  const prefix = working.subarray(0, 4).toString("ascii");
 
   if (!ALL_BLOCK_PREFIXES.has(prefix)) {
-    // Not a known binary prefix — try to parse the (de-gzipped) buffer as XML.
     return parseXmlPlist(working);
   }
 
   if (ENCRYPTED_BLOCK_PREFIXES.has(prefix)) {
-    // Linux client doesn't yet support password / public-key encrypted .seb
-    // payloads — surfaced via main.js / serverClient.js error handling.
     return null;
   }
 
-  // PlainData ("plnd"): inner payload is gzipped XML plist.
-  let inner = working.slice(4);
+  let inner = working.subarray(4);
   if (isGzipBuffer(inner)) {
     try {
       inner = zlib.gunzipSync(inner);
-    } catch (e) {
+    } catch {
       return null;
     }
   }
 
   const xmlStart = findPlistStart(inner);
   if (xmlStart === -1) return null;
-  return parseXmlPlist(inner.slice(xmlStart));
+  return parseXmlPlist(inner.subarray(xmlStart));
 }
 
-function findPlistStart(buf) {
+function findPlistStart(buf: Buffer): number {
   const str = buf.toString("utf-8");
   const idx = str.indexOf("<plist");
   if (idx !== -1) return idx;
-  const idx2 = str.indexOf("<?xml");
-  return idx2;
+  return str.indexOf("<?xml");
+}
+
+interface KeyValueNode {
+  _kv: true;
+  key: string;
+  value: unknown;
+}
+
+function isKeyValueNode(val: unknown): val is KeyValueNode {
+  return !!val && typeof val === "object" && "_kv" in val && (val as KeyValueNode)._kv === true;
 }
 
 class PlistParser {
-  constructor(str) {
+  private str: string;
+  private pos = 0;
+
+  constructor(str: string) {
     this.str = str;
-    this.pos = 0;
   }
 
-  readTo(c) {
-    while (this.pos < this.str.length && this.str[this.pos] !== c)
+  private readTo(c: string): void {
+    while (this.pos < this.str.length && this.str[this.pos] !== c) {
       this.pos++;
+    }
   }
 
-  readPast(c) {
+  private readPast(c: string): void {
     this.readTo(c);
     if (this.pos < this.str.length) this.pos++;
   }
 
-  readOpenTag() {
+  private readOpenTag(): { tag: string | null; selfClosing: boolean } {
     const start = this.pos;
     this.readPast(">");
     const raw = this.str.slice(start, this.pos);
     const selfClosing = raw.endsWith("/>") || raw.endsWith("/ >");
     const m = raw.match(/^<\s*([a-zA-Z_-]+)/);
     if (!m) return { tag: null, selfClosing: false };
-    return { tag: m[1].toLowerCase(), selfClosing, raw };
+    return { tag: m[1].toLowerCase(), selfClosing };
   }
 
-  readTextContent(parentTag) {
+  private readTextContent(parentTag: string): string {
     const closeTag = "</" + parentTag + ">";
     const closeTagLen = closeTag.length;
     const start = this.pos;
@@ -120,15 +133,10 @@ class PlistParser {
       }
       this.pos++;
     }
-    const text = this.str.slice(start).trim();
-    return text;
+    return this.str.slice(start).trim();
   }
 
-  skipToContentStart() {
-    this.readPast(">");
-  }
-
-  parseValue() {
+  parseValue(): unknown {
     while (this.pos < this.str.length) {
       if (this.str[this.pos] !== "<") {
         this.pos++;
@@ -155,13 +163,13 @@ class PlistParser {
           const key = this.readTextContent("key");
           const v = this.parseValue();
           if (v !== undefined) {
-            return { _kv: true, key, value: v };
+            return { _kv: true, key, value: v } satisfies KeyValueNode;
           }
           return undefined;
         }
         case "dict": {
           if (selfClosing) return {};
-          const d = {};
+          const d: PlistDict = {};
           while (this.pos < this.str.length) {
             const saved = this.pos;
             if (
@@ -180,7 +188,7 @@ class PlistParser {
               break;
             }
             const kv = this.parseValue();
-            if (kv && kv._kv) {
+            if (isKeyValueNode(kv)) {
               d[kv.key] = kv.value;
             }
             if (this.pos === saved) {
@@ -192,12 +200,9 @@ class PlistParser {
         case "array": {
           // A self-closing <array/> has no contents and no closing tag — return
           // an empty array immediately so the caller continues parsing the
-          // following key/value pairs. Prior to this fix, the parser kept
-          // scanning past the self-closing tag and silently swallowed
-          // everything up to the next </dict>, dropping startURL,
-          // sendBrowserExamKey, etc., from real-world configs.
+          // following key/value pairs.
           if (selfClosing) return [];
-          const arr = [];
+          const arr: unknown[] = [];
           while (this.pos < this.str.length) {
             const saved = this.pos;
             if (
@@ -218,11 +223,7 @@ class PlistParser {
             }
             const v = this.parseValue();
             if (v !== undefined) {
-              if (v._kv) {
-                arr.push(v.value);
-              } else {
-                arr.push(v);
-              }
+              arr.push(isKeyValueNode(v) ? v.value : v);
             }
             if (this.pos === saved) {
               this.pos++;
@@ -250,7 +251,7 @@ class PlistParser {
           const val = this.readTextContent("data");
           try {
             return Buffer.from(val.replace(/\s/g, ""), "base64");
-          } catch (e) {
+          } catch {
             return Buffer.from("");
           }
         }
@@ -270,40 +271,40 @@ class PlistParser {
     }
     return undefined;
   }
-
-  readCloseTag() {
-    this.readPast(">");
-  }
 }
 
-function parseXmlPlist(buf) {
+export function parseXmlPlist(buf: Buffer | string): PlistDict {
   const str = Buffer.isBuffer(buf) ? buf.toString("utf-8") : String(buf);
   const parser = new PlistParser(str);
   const result = parser.parseValue();
-  if (result && result._kv && result.key === "plist") {
-    return result.value || {};
+  if (isKeyValueNode(result) && result.key === "plist") {
+    return (result.value as PlistDict) || {};
   }
-  if (result && !result._kv && typeof result === "object" && !Array.isArray(result)) {
-    return result;
+  if (result && !isKeyValueNode(result) && typeof result === "object" && !Array.isArray(result)) {
+    return result as PlistDict;
   }
-  if (result && result._kv) {
-    const d = {};
-    d[result.key] = result.value;
-    return d;
+  if (isKeyValueNode(result)) {
+    return { [result.key]: result.value };
   }
-  return result || {};
+  return (result as PlistDict) || {};
 }
 
-function loadConfig(fileBuffer) {
+function safeGunzipPeek(buf: Buffer): Buffer | null {
+  try {
+    return zlib.gunzipSync(buf).subarray(0, 16);
+  } catch {
+    return null;
+  }
+}
+
+export function loadConfig(fileBuffer: Buffer): LoadedSebConfig | null {
   if (!fileBuffer || fileBuffer.length === 0) return null;
 
-  // Inspect the *uncompressed* head when the buffer happens to be gzipped, so
-  // a `.seb` that was saved as raw XML and then gzipped on disk (e.g. by
-  // seb-server's connection-config download) is correctly identified as an
-  // XML plist rather than re-routed through the binary block parser.
+  // Inspect the uncompressed head when the buffer is gzipped so raw XML saved
+  // as gzip (e.g. from seb-server) is routed to the XML parser.
   const headBuf = isGzipBuffer(fileBuffer)
     ? safeGunzipPeek(fileBuffer)
-    : fileBuffer.slice(0, 16);
+    : fileBuffer.subarray(0, 16);
   const head = headBuf ? headBuf.toString("utf-8").trimStart() : "";
 
   if (head.startsWith("<?xml") || head.startsWith("<plist")) {
@@ -318,40 +319,31 @@ function loadConfig(fileBuffer) {
   return null;
 }
 
-function safeGunzipPeek(buf) {
-  try {
-    return zlib.gunzipSync(buf).slice(0, 16);
-  } catch (e) {
-    return null;
-  }
-}
-
-function getString(dict, key, defaultValue) {
+export function getString(dict: PlistDict, key: string): string | undefined;
+export function getString(dict: PlistDict, key: string, defaultValue: string): string;
+export function getString(dict: PlistDict, key: string, defaultValue: null): string | null;
+export function getString(
+  dict: PlistDict,
+  key: string,
+  defaultValue?: string | null,
+): string | null | undefined {
   const v = dict[key];
   if (typeof v === "string") return v;
-  if (v instanceof Buffer) return v.toString("utf-8");
+  if (Buffer.isBuffer(v)) return v.toString("utf-8");
   return defaultValue;
 }
 
-function getBool(dict, key, defaultValue) {
+export function getBool(dict: PlistDict, key: string, defaultValue?: boolean): boolean | undefined {
   const v = dict[key];
   if (typeof v === "boolean") return v;
   if (typeof v === "number") return v !== 0;
   return defaultValue;
 }
 
-function getInt(dict, key, defaultValue) {
+export function getInt(dict: PlistDict, key: string, defaultValue: number): number;
+export function getInt(dict: PlistDict, key: string, defaultValue?: number): number | undefined;
+export function getInt(dict: PlistDict, key: string, defaultValue?: number): number | undefined {
   const v = dict[key];
   if (typeof v === "number") return v;
   return defaultValue;
 }
-
-module.exports = {
-  loadConfig,
-  parseXmlPlist,
-  getString,
-  getBool,
-  getInt,
-  BLOCK_PREFIX,
-  ENCRYPTED_BLOCK_PREFIXES,
-};

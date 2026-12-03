@@ -1,5 +1,7 @@
 node_modules/
 dist/
+dist-renderer/
+dist-electron/
 build/
 *.log
 *.AppImage

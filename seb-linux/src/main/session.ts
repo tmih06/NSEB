@@ -1,34 +1,33 @@
-const crypto = require("./crypto");
-const configParser = require("./configParser");
-const fs = require("fs");
-const path = require("path");
-const os = require("os");
+import fs from "fs";
+import os from "os";
+import * as crypto from "./crypto";
+import * as configParser from "./configParser";
+import type { PlistDict } from "./configParser";
+import type { JoinExamPayload, SebServerConfiguration, SebServerInfo } from "../shared/types";
 
-class SebSession {
-  constructor() {
-    this.settings = {};
-    this.startUrl = null;
-    this.configKey = null;
-    this.browserExamKey = null;
-    this.serverBrowserExamKey = null;
-    this.examKeySalt = null;
-    this.quitPassword = null;
-    this.quitUrl = null;
-    this.sebServerUrl = null;
-    this.sebServerOauth2 = false;
-    this.sebServerConfiguration = null;
-    this.userAgent = null;
-    this.urlFilterRules = [];
-    this.allowQuit = true;
-    this.hasSettingsPassword = false;
-  }
+export class SebSession {
+  settings: PlistDict = {};
+  startUrl: string | null = null;
+  configKey: string | null = null;
+  browserExamKey: string | null = null;
+  serverBrowserExamKey: string | null = null;
+  examKeySalt: string | null = null;
+  quitPassword: string | null = null;
+  quitUrl: string | null = null;
+  sebServerUrl: string | null = null;
+  sebServerOauth2 = false;
+  sebServerConfiguration: SebServerConfiguration | null = null;
+  userAgent: string | null = null;
+  urlFilterRules: unknown[] = [];
+  allowQuit = true;
+  hasSettingsPassword = false;
 
-  loadFromFile(filePath) {
+  loadFromFile(filePath: string): this {
     const buf = fs.readFileSync(filePath);
     return this.loadFromBuffer(buf);
   }
 
-  loadFromBuffer(buf) {
+  loadFromBuffer(buf: Buffer): this {
     const result = configParser.loadConfig(buf);
     if (!result) throw new Error("Failed to parse SEB config file");
     this.settings = result.dict;
@@ -37,12 +36,12 @@ class SebSession {
     return this;
   }
 
-  loadFromUrl(url) {
+  loadFromUrl(url: string): this {
     this.startUrl = url;
     return this;
   }
 
-  loadFromManualEntry({ startUrl, browserExamKey, quitPassword }) {
+  loadFromManualEntry({ startUrl, browserExamKey, quitPassword }: JoinExamPayload): this {
     this.startUrl = startUrl;
     this.settings = { startURL: startUrl };
     if (browserExamKey) {
@@ -56,25 +55,28 @@ class SebSession {
     return this;
   }
 
-  _extractSettings() {
+  private _extractSettings(): void {
     const s = this.settings;
 
     this.startUrl = configParser.getString(s, "startURL", null);
-    this.quitPassword = configParser.getString(s, "hashedQuitPassword", null) || configParser.getString(s, "quitPassword", null);
+    this.quitPassword =
+      configParser.getString(s, "hashedQuitPassword", null) ||
+      configParser.getString(s, "quitPassword", null);
     this.quitUrl = configParser.getString(s, "quitURL", null);
-    this.allowQuit = configParser.getBool(s, "allowQuit", true);
+    this.allowQuit = configParser.getBool(s, "allowQuit", true) ?? true;
     this.hasSettingsPassword = !!configParser.getString(s, "hashedSettingsPassword", null);
 
     if (!this.startUrl) {
       const urls = s["startURLs"];
-      if (urls && Array.isArray(urls) && urls.length > 0) {
-        const first = urls[0];
-        this.startUrl = typeof first === "string" ? first : first.url || first.startURL;
+      if (Array.isArray(urls) && urls.length > 0) {
+        const first = urls[0] as string | { url?: string; startURL?: string };
+        this.startUrl =
+          typeof first === "string" ? first : first.url || first.startURL || null;
       }
     }
 
     this.sebServerUrl = configParser.getString(s, "sebServerURL", null);
-    this.sebServerOauth2 = configParser.getBool(s, "sebServerOauth2", false);
+    this.sebServerOauth2 = configParser.getBool(s, "sebServerOauth2", false) ?? false;
     this.sebServerConfiguration = this._extractServerConfiguration(s);
 
     const uaDesktop = configParser.getString(s, "browserUserAgentWinDesktopModeCustom", null);
@@ -90,30 +92,37 @@ class SebSession {
     else if (uaMacMode === 1 && uaMac) this.userAgent = uaMac;
     else if (uaGeneric) this.userAgent = uaGeneric;
 
-    this.urlFilterRules = s["URLFilterRules"] || s["urlFilterRules"] || [];
-    this.examKeySalt = s["examKeySalt"];
-    if (this.examKeySalt instanceof Buffer) {
-      this.examKeySalt = this.examKeySalt.toString("hex");
+    const rules = s["URLFilterRules"] ?? s["urlFilterRules"];
+    this.urlFilterRules = Array.isArray(rules) ? rules : [];
+
+    const rawSalt = s["examKeySalt"];
+    if (Buffer.isBuffer(rawSalt)) {
+      this.examKeySalt = rawSalt.toString("hex");
+    } else if (typeof rawSalt === "string") {
+      this.examKeySalt = rawSalt;
+    } else {
+      this.examKeySalt = null;
     }
   }
 
-  _extractServerConfiguration(settings) {
+  private _extractServerConfiguration(settings: PlistDict): SebServerConfiguration | null {
     const config = settings["sebServerConfiguration"];
     if (!config || typeof config !== "object" || Array.isArray(config)) {
       return null;
     }
 
+    const dict = config as PlistDict;
     return {
-      institution: configParser.getString(config, "institution", ""),
-      exam: configParser.getString(config, "exam", ""),
-      clientName: configParser.getString(config, "clientName", ""),
-      clientSecret: configParser.getString(config, "clientSecret", ""),
-      apiDiscovery: configParser.getString(config, "apiDiscovery", "/exam-api/discovery"),
-      pingInterval: configParser.getInt(config, "pingInterval", 1000),
+      institution: configParser.getString(dict, "institution", ""),
+      exam: configParser.getString(dict, "exam", ""),
+      clientName: configParser.getString(dict, "clientName", ""),
+      clientSecret: configParser.getString(dict, "clientSecret", ""),
+      apiDiscovery: configParser.getString(dict, "apiDiscovery", "/exam-api/discovery"),
+      pingInterval: configParser.getInt(dict, "pingInterval", 1000),
     };
   }
 
-  _computeKeys() {
+  private _computeKeys(): void {
     if (!this.examKeySalt) {
       this.examKeySalt = crypto.randomBytesHex(32);
     }
@@ -123,22 +132,22 @@ class SebSession {
     this.configKey = crypto.computeConfigKey(this.settings);
   }
 
-  getHeaderRequestHash(url) {
+  getHeaderRequestHash(url: string): string | null {
     const examKey = this.serverBrowserExamKey || this.browserExamKey;
     if (!examKey) return null;
     return crypto.computeHeaderRequestHash(examKey, url);
   }
 
-  getHeaderConfigKeyHash(url) {
+  getHeaderConfigKeyHash(url: string): string | null {
     if (!this.configKey) return null;
     return crypto.computeHeaderConfigKeyHash(this.configKey, url);
   }
 
-  setServerBrowserExamKey(browserExamKey) {
+  setServerBrowserExamKey(browserExamKey: string | null): void {
     this.serverBrowserExamKey = browserExamKey || null;
   }
 
-  canConnectToServer() {
+  canConnectToServer(): boolean {
     const config = this.sebServerConfiguration;
     return !!(
       this.sebServerUrl &&
@@ -149,7 +158,7 @@ class SebSession {
     );
   }
 
-  getSeServerInfo() {
+  getSeServerInfo(): SebServerInfo {
     return {
       osName: os.platform() + " " + os.release(),
       sebVersion: "0.1.0-linux",
@@ -158,21 +167,20 @@ class SebSession {
   }
 }
 
-function configToXmlString(settings) {
-  const lines = [];
-  lines.push('<?xml version="1.0" encoding="UTF-8"?>');
-  lines.push(
+function configToXmlString(settings: PlistDict): string {
+  const lines: string[] = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
-  );
-  lines.push('<plist version="1.0">');
-  lines.push("<dict>");
+    '<plist version="1.0">',
+    "<dict>",
+  ];
   encodeDict(settings, lines, 1);
   lines.push("</dict>");
   lines.push("</plist>");
   return lines.join("\n");
 }
 
-function encodeDict(dict, lines, indent) {
+function encodeDict(dict: PlistDict, lines: string[], indent: number): void {
   const prefix = "  ".repeat(indent);
   for (const [k, v] of Object.entries(dict)) {
     lines.push(prefix + "<key>" + escapeXml(k) + "</key>");
@@ -180,7 +188,7 @@ function encodeDict(dict, lines, indent) {
   }
 }
 
-function encodeValue(v, lines, indent) {
+function encodeValue(v: unknown, lines: string[], indent: number): void {
   const prefix = "  ".repeat(indent);
   if (v === null || v === undefined) {
     lines.push(prefix + "<string></string>");
@@ -194,7 +202,7 @@ function encodeValue(v, lines, indent) {
     }
   } else if (typeof v === "string") {
     lines.push(prefix + "<string>" + escapeXml(v) + "</string>");
-  } else if (v instanceof Buffer || v instanceof Uint8Array) {
+  } else if (Buffer.isBuffer(v) || v instanceof Uint8Array) {
     lines.push(prefix + "<data>" + Buffer.from(v).toString("base64") + "</data>");
   } else if (Array.isArray(v)) {
     lines.push(prefix + "<array>");
@@ -202,12 +210,12 @@ function encodeValue(v, lines, indent) {
     lines.push(prefix + "</array>");
   } else if (typeof v === "object") {
     lines.push(prefix + "<dict>");
-    encodeDict(v, lines, indent + 1);
+    encodeDict(v as PlistDict, lines, indent + 1);
     lines.push(prefix + "</dict>");
   }
 }
 
-function escapeXml(s) {
+function escapeXml(s: unknown): string {
   return String(s)
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -215,5 +223,3 @@ function escapeXml(s) {
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
 }
-
-module.exports = { SebSession };

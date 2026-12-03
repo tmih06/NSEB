@@ -1,63 +1,76 @@
-const {
+import {
   app,
-  BrowserView,
   BrowserWindow,
   dialog,
   ipcMain,
-} = require("electron");
-const crypto = require("crypto");
-const fs = require("fs");
-const path = require("path");
-const { SebSession } = require("./session");
-const { SebServerClient } = require("./serverClient");
-const configParser = require("./configParser");
-const appState = require("./appState");
+  nativeImage,
+  WebContentsView,
+  type Session,
+  type WebContents,
+} from "electron";
+import crypto from "crypto";
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { SebSession } from "./session";
+import { SebServerClient, type SebExamRecord, type ServerInstruction } from "./serverClient";
+import * as configParser from "./configParser";
+import * as appState from "./appState";
+import { compositeBgra, formatScreenshotFilename } from "./screenshot";
+import type {
+  ActionResult,
+  JoinExamPayload,
+  ScreenshotResult,
+  ShellAction,
+  ShellState,
+} from "../shared/types";
 
-let mainWindow = null;
-let examView = null;
+// Electron 42 on Linux Wayland/Hyprland hits a Chromium Vulkan/EGL surface
+// incompatibility (`--ozone-platform=wayland is not compatible with Vulkan`)
+// that causes fullscreen blackouts when switching to the window. Use software
+// compositing on Linux unless explicitly opted out via SEB_ENABLE_HW_ACCEL=1.
+if (process.platform === "linux" && process.env.SEB_ENABLE_HW_ACCEL !== "1") {
+  app.disableHardwareAcceleration();
+}
+
+let mainWindow: BrowserWindow | null = null;
+let examView: WebContentsView | null = null;
 let sebHeadersInstalled = false;
-let sebHeaderSession = null;
-let sebServerClient = null;
-let sebServerPingTimer = null;
-let initialJoinUrl = null;
-let pendingStartupTarget = null;
+let sebHeaderSession: Session | null = null;
+let sebServerClient: SebServerClient | null = null;
+let sebServerPingTimer: ReturnType<typeof setInterval> | null = null;
+let initialJoinUrl: string | null = null;
+let pendingStartupTarget: { url: string; isLocalFile: boolean } | null = null;
 let shellLoaded = false;
 
-// SEB-Server instruction-confirm IDs that still need to be acknowledged on the
-// next ping. Mirrors `instructionConfirmations` queue in
-// seb-win-refactoring/SafeExamBrowser.Server/ServerProxy.cs.
-const pendingInstructionConfirms = [];
+// SEB-Server instruction-confirm IDs queued for the next ping.
+const pendingInstructionConfirms: string[] = [];
 
 const SEB_REQUEST_HASH = "X-SafeExamBrowser-RequestHash";
 const SEB_CONFIG_KEY_HASH = "X-SafeExamBrowser-ConfigKeyHash";
 
-// Windows client spoof: exam servers allow-list SEB by OS/version and read the
-// browser UA; Linux clients get rejected. Values must match the SEB build the
-// institution expects.
+// Windows client spoof on Linux: exam servers allow-list SEB by OS/version and
+// read the browser UA; Linux clients get rejected.
+const SHOULD_SPOOF_WINDOWS_UA = process.platform === "linux";
 const SPOOF_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 SEB/3.6.0.517";
 const SPOOF_OS_NAME = "Windows 10 Pro";
 const SPOOF_SEB_VERSION = "3.6.0.517";
 const ENCRYPTED_SEB_PREFIXES = configParser.ENCRYPTED_BLOCK_PREFIXES;
-const SHELL_HTML_PATH = path.join(__dirname, "shell.html");
 const SHELL_TOOLBAR_HEIGHT = 42;
 const SHELL_TASKBAR_HEIGHT = 40;
 const SHELL_MIN_CONTENT_HEIGHT = 120;
 
-// SEB-Server ping instruction names. Names match the canonical strings sent by
-// seb-server (see ch.ethz.seb.sebserver…ClientInstruction*) and consumed by
-// seb-win-refactoring/SafeExamBrowser.Server/Data/Instructions.cs.
 const INSTRUCTION_QUIT = "SEB_QUIT";
 const INSTRUCTION_LOCK_SCREEN = "SEB_FORCE_LOCK_SCREEN";
 const INSTRUCTION_NOTIFICATION_CONFIRM = "NOTIFICATION_CONFIRM";
 
-function installSebHeaders(webContents) {
+function installSebHeaders(webContents: WebContents): void {
   if (!webContents || !webContents.session) return;
   if (sebHeadersInstalled && sebHeaderSession === webContents.session) return;
 
-  const filter = { urls: ["*://*/*"] };
   webContents.session.webRequest.onBeforeSendHeaders(
-    filter,
+    { urls: ["*://*/*"] },
     (details, callback) => {
       const sebSession = appState.getSession();
       if (sebSession) {
@@ -66,10 +79,14 @@ function installSebHeaders(webContents) {
         const ck = sebSession.getHeaderConfigKeyHash(url);
         if (rh) details.requestHeaders[SEB_REQUEST_HASH] = rh;
         if (ck) details.requestHeaders[SEB_CONFIG_KEY_HASH] = ck;
-        // Config-provided UA wins; spoofed Windows UA is the fallback.
-        details.requestHeaders["User-Agent"] =
-          (sebSession && sebSession.userAgent) || SPOOF_UA;
-        details.requestHeaders["Sec-CH-UA-Platform"] = '"Windows"';
+        if (sebSession.userAgent) {
+          details.requestHeaders["User-Agent"] = sebSession.userAgent;
+        } else if (SHOULD_SPOOF_WINDOWS_UA) {
+          details.requestHeaders["User-Agent"] = SPOOF_UA;
+        }
+        if (SHOULD_SPOOF_WINDOWS_UA) {
+          details.requestHeaders["Sec-CH-UA-Platform"] = '"Windows"';
+        }
       }
       callback({ requestHeaders: details.requestHeaders });
     },
@@ -79,16 +96,19 @@ function installSebHeaders(webContents) {
   sebHeaderSession = webContents.session;
 }
 
-function createMainWindow() {
+function createMainWindow(): void {
+  const appRoot = app.getAppPath();
+
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
     backgroundColor: "#f0f0f0",
-    fullscreen: true,
+    fullscreen: process.env.SEB_WINDOWED !== "1",
     frame: false,
     kiosk: false,
+    show: false,
     webPreferences: {
-      preload: path.join(__dirname, "preload.js"),
+      preload: path.join(appRoot, "dist-electron/preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
@@ -97,7 +117,25 @@ function createMainWindow() {
   });
 
   mainWindow.setMenuBarVisibility(false);
-  mainWindow.loadFile(SHELL_HTML_PATH);
+
+  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
+  if (devServerUrl) {
+    mainWindow.loadURL(devServerUrl).catch((err) => {
+      console.error("[SEB] Failed to load dev server URL:", err);
+    });
+  } else {
+    mainWindow.loadFile(path.join(appRoot, "dist-renderer/index.html")).catch((err) => {
+      console.error("[SEB] Failed to load shell HTML:", err);
+    });
+  }
+
+  mainWindow.once("ready-to-show", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+    }
+  });
+
+  wireScreenshotOnRightClick(mainWindow.webContents);
 
   mainWindow.webContents.on("did-finish-load", () => {
     shellLoaded = true;
@@ -106,7 +144,7 @@ function createMainWindow() {
     if (pendingStartupTarget) {
       const target = pendingStartupTarget;
       pendingStartupTarget = null;
-      loadExamTarget(target.url, target.isLocalFile).catch((err) => {
+      loadExamTarget(target.url, target.isLocalFile).catch((err: Error) => {
         dialog.showErrorBox("SEB Browser Error", err.message);
       });
     }
@@ -124,7 +162,7 @@ function createMainWindow() {
   });
 }
 
-function disposeExamView() {
+function disposeExamView(): void {
   if (!examView) return;
 
   const view = examView;
@@ -132,32 +170,24 @@ function disposeExamView() {
 
   if (mainWindow && !mainWindow.isDestroyed()) {
     try {
-      mainWindow.setBrowserView(null);
+      mainWindow.contentView.removeChildView(view);
     } catch {
-      try {
-        mainWindow.removeBrowserView(view);
-      } catch {
-        // Ignore stale detach attempts during shutdown.
-      }
+      // Ignore stale detach attempts during shutdown.
     }
   }
 
   const webContents = view.webContents;
   if (webContents && !webContents.isDestroyed()) {
-    // Navigate away first so Wayland surfaces are released before Chromium
-    // tears the BrowserView down during app shutdown.
+    // Navigate away first so Wayland surfaces are released cleanly.
     webContents.loadURL("about:blank").catch(() => {});
     webContents.close({ waitForBeforeUnload: false });
-    if (!webContents.isDestroyed()) {
-      webContents.destroy();
-    }
   }
 
   sendShellState();
 }
 
-function updateExamViewBounds() {
-  if (!mainWindow || !examView) return;
+function updateExamViewBounds(): void {
+  if (!mainWindow || mainWindow.isDestroyed() || !examView) return;
 
   const [width, height] = mainWindow.getContentSize();
   const contentHeight = Math.max(
@@ -171,12 +201,12 @@ function updateExamViewBounds() {
     width,
     height: contentHeight,
   });
-  examView.setAutoResize({ width: true, height: true });
 }
 
-function wireExamViewEvents(webContents) {
+function wireExamViewEvents(webContents: WebContents): void {
   const syncState = () => sendShellState();
 
+  wireScreenshotOnRightClick(webContents);
   webContents.on("did-start-loading", syncState);
   webContents.on("did-stop-loading", syncState);
   webContents.on("did-navigate", syncState);
@@ -187,7 +217,7 @@ function wireExamViewEvents(webContents) {
   webContents.setWindowOpenHandler(({ url }) => {
     setImmediate(() => {
       if (!examView || examView.webContents.isDestroyed()) return;
-      examView.webContents.loadURL(url).catch((err) => {
+      examView.webContents.loadURL(url).catch((err: Error) => {
         console.warn("[SEB] Failed to open popup URL in current exam view:", err.message);
       });
     });
@@ -196,16 +226,18 @@ function wireExamViewEvents(webContents) {
   });
 }
 
-function ensureExamView() {
+function ensureExamView(): WebContentsView {
   if (examView) {
     if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.setBrowserView(examView);
+      if (!mainWindow.contentView.children.includes(examView)) {
+        mainWindow.contentView.addChildView(examView);
+      }
       updateExamViewBounds();
     }
     return examView;
   }
 
-  examView = new BrowserView({
+  examView = new WebContentsView({
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -216,78 +248,65 @@ function ensureExamView() {
   installSebHeaders(examView.webContents);
   // setUserAgent also fixes navigator.userAgent inside the page, which the
   // header rewrite in installSebHeaders cannot reach.
-  examView.webContents.setUserAgent(
-    (appState.getSession() && appState.getSession().userAgent) || SPOOF_UA,
-  );
+  const effectiveUa = appState.getSession()?.userAgent || (SHOULD_SPOOF_WINDOWS_UA ? SPOOF_UA : null);
+  if (effectiveUa) {
+    examView.webContents.setUserAgent(effectiveUa);
+  }
   wireExamViewEvents(examView.webContents);
 
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.setBrowserView(examView);
+    mainWindow.contentView.addChildView(examView);
     updateExamViewBounds();
   }
 
   return examView;
 }
 
-function getExamWebContents() {
+function getExamWebContents(): WebContents | null {
   if (!examView || !examView.webContents || examView.webContents.isDestroyed()) {
     return null;
   }
-
   return examView.webContents;
 }
 
-function getNavigationHistory(webContents) {
-  if (!webContents || webContents.isDestroyed()) return null;
-  return webContents.navigationHistory || null;
+function canNavigateBack(webContents: WebContents | null): boolean {
+  if (!webContents || webContents.isDestroyed()) return false;
+  return webContents.navigationHistory
+    ? webContents.navigationHistory.canGoBack()
+    : webContents.canGoBack();
 }
 
-function canNavigateBack(webContents) {
-  const history = getNavigationHistory(webContents);
-  return history ? history.canGoBack() : !!(webContents && webContents.canGoBack());
+function canNavigateForward(webContents: WebContents | null): boolean {
+  if (!webContents || webContents.isDestroyed()) return false;
+  return webContents.navigationHistory
+    ? webContents.navigationHistory.canGoForward()
+    : webContents.canGoForward();
 }
 
-function canNavigateForward(webContents) {
-  const history = getNavigationHistory(webContents);
-  return history ? history.canGoForward() : !!(webContents && webContents.canGoForward());
-}
-
-function navigateBack(webContents) {
-  if (!webContents) return;
-
-  const history = getNavigationHistory(webContents);
-  if (history) {
-    history.goBack();
-    return;
-  }
-
-  if (webContents.canGoBack()) {
+function navigateBack(webContents: WebContents): void {
+  if (webContents.navigationHistory) {
+    webContents.navigationHistory.goBack();
+  } else if (webContents.canGoBack()) {
     webContents.goBack();
   }
 }
 
-function navigateForward(webContents) {
-  if (!webContents) return;
-
-  const history = getNavigationHistory(webContents);
-  if (history) {
-    history.goForward();
-    return;
-  }
-
-  if (webContents.canGoForward()) {
+function navigateForward(webContents: WebContents): void {
+  if (webContents.navigationHistory) {
+    webContents.navigationHistory.goForward();
+  } else if (webContents.canGoForward()) {
     webContents.goForward();
   }
 }
 
-function isLocalExamTarget(target) {
+function isLocalExamTarget(target: string | null | undefined): boolean {
   if (!target || typeof target !== "string") return false;
   if (target.startsWith("file://")) return true;
   if (/^[a-z]+:\/\//i.test(target)) return false;
   return fs.existsSync(target);
 }
 
-function buildShellState() {
+function buildShellState(): ShellState {
   const sebSession = appState.getSession();
   const webContents = getExamWebContents();
   const examActive = !!webContents;
@@ -298,7 +317,7 @@ function buildShellState() {
   );
   const allowQuit = sebSession ? !!sebSession.allowQuit : true;
   const requiresQuitPassword = examActive && hasQuitPassword;
-  const quitEnabled = examActive ? (allowQuit || requiresQuitPassword) : true;
+  const quitEnabled = examActive ? allowQuit || requiresQuitPassword : true;
 
   return {
     examActive,
@@ -315,13 +334,13 @@ function buildShellState() {
   };
 }
 
-function sendShellState() {
+function sendShellState(): void {
   if (!shellLoaded || !mainWindow || mainWindow.isDestroyed()) return;
   if (!mainWindow.webContents || mainWindow.webContents.isDestroyed()) return;
   mainWindow.webContents.send("shell-state", buildShellState());
 }
 
-async function loadExamTarget(target, isLocalFile = false) {
+async function loadExamTarget(target: string, isLocalFile = false): Promise<void> {
   const view = ensureExamView();
 
   if (isLocalFile) {
@@ -337,7 +356,7 @@ async function loadExamTarget(target, isLocalFile = false) {
   sendShellState();
 }
 
-function launchExamTarget(target, isLocalFile = false) {
+function launchExamTarget(target: string, isLocalFile = false): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
 
   if (!shellLoaded) {
@@ -345,12 +364,12 @@ function launchExamTarget(target, isLocalFile = false) {
     return;
   }
 
-  loadExamTarget(target, isLocalFile).catch((err) => {
+  loadExamTarget(target, isLocalFile).catch((err: Error) => {
     dialog.showErrorBox("SEB Browser Error", err.message);
   });
 }
 
-async function runShellAction(action) {
+async function runShellAction(action: ShellAction): Promise<ShellState> {
   const webContents = getExamWebContents();
   const sebSession = appState.getSession();
 
@@ -373,33 +392,99 @@ async function runShellAction(action) {
     case "reload":
       webContents.reload();
       break;
-    default:
-      break;
   }
 
   return buildShellState();
 }
 
-function getSebPrefix(buffer) {
-  if (!buffer || buffer.length < 4) return "";
-  return buffer.slice(0, 4).toString("ascii");
+function getScreenshotDir(): string {
+  if (process.env.SEB_SCREENSHOT_DIR) {
+    return process.env.SEB_SCREENSHOT_DIR;
+  }
+  const baseDir = app.getPath("pictures") || app.getPath("downloads") || os.homedir();
+  return path.join(baseDir, "NSEB");
 }
 
-function clearServerPingTimer() {
+let screenshotInFlight = false;
+
+async function captureAndSaveScreenshot(): Promise<ScreenshotResult> {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return { success: false, error: "Window is not ready" };
+  }
+
+  try {
+    const baseImg = await mainWindow.webContents.capturePage();
+    const baseSize = baseImg.getSize();
+    let pngBuffer: Buffer;
+
+    if (examView && examView.webContents && !examView.webContents.isDestroyed()) {
+      const viewImg = await examView.webContents.capturePage();
+      const viewSize = viewImg.getSize();
+      const [contentW, contentH] = mainWindow.getContentSize();
+      const composited = compositeBgra(
+        baseImg.toBitmap(),
+        baseSize,
+        viewImg.toBitmap(),
+        viewSize,
+        { width: contentW, height: contentH },
+        examView.getBounds(),
+      );
+      pngBuffer = nativeImage.createFromBitmap(composited, baseSize).toPNG();
+    } else {
+      pngBuffer = baseImg.toPNG();
+    }
+
+    const outDir = getScreenshotDir();
+    fs.mkdirSync(outDir, { recursive: true });
+    const filePath = path.join(outDir, formatScreenshotFilename());
+    fs.writeFileSync(filePath, pngBuffer);
+    console.log("[SEB] Screenshot saved:", filePath);
+    return { success: true, filePath };
+  } catch (err) {
+    const message = (err as Error).message || "unknown error";
+    console.warn("[SEB] Failed to save screenshot:", message);
+    return { success: false, error: message };
+  }
+}
+
+function wireScreenshotOnRightClick(webContents: WebContents): void {
+  webContents.on("context-menu", (event) => {
+    event.preventDefault();
+    if (screenshotInFlight) return;
+    screenshotInFlight = true;
+    void captureAndSaveScreenshot()
+      .then((result) => {
+        if (shellLoaded && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("screenshot-saved", result);
+        }
+      })
+      .finally(() => {
+        screenshotInFlight = false;
+      });
+  });
+}
+
+function getSebPrefix(buffer: Buffer): string {
+  if (!buffer || buffer.length < 4) return "";
+  return buffer.subarray(0, 4).toString("ascii");
+}
+
+function clearServerPingTimer(): void {
   if (sebServerPingTimer) {
     clearInterval(sebServerPingTimer);
     sebServerPingTimer = null;
   }
 }
 
-function handleServerInstruction(instruction) {
+function handleServerInstruction(instruction: ServerInstruction): void {
   if (!instruction || typeof instruction !== "object") return;
 
   const name = instruction.instruction;
   const attrs = instruction.attributes || {};
+  const rawConfirm = attrs["instruction-confirm"];
   const confirmId =
-    typeof attrs["instruction-confirm"] === "string" || typeof attrs["instruction-confirm"] === "number"
-      ? String(attrs["instruction-confirm"])
+    typeof rawConfirm === "string" || typeof rawConfirm === "number"
+      ? String(rawConfirm)
       : null;
 
   if (confirmId) {
@@ -409,20 +494,15 @@ function handleServerInstruction(instruction) {
   switch (name) {
     case INSTRUCTION_QUIT:
       console.log("[SEB] SEB Server requested termination - quitting.");
-      // Defer to next tick so the confirm gets queued onto the next ping.
       setImmediate(() => app.quit());
       break;
     case INSTRUCTION_LOCK_SCREEN:
-      // Linux client doesn't yet implement the proctor lock-screen UI; we just
-      // log it so the proctor can see we received it. Confirm-id was already
-      // queued above so the server stops re-sending the instruction.
       console.warn(
         "[SEB] SEB Server lock-screen instruction received (lock-screen UI not implemented on Linux):",
         attrs.message || "",
       );
       break;
     case INSTRUCTION_NOTIFICATION_CONFIRM:
-      // Server-side ack of a notification we previously raised - nothing to do.
       break;
     default:
       if (name) {
@@ -432,7 +512,7 @@ function handleServerInstruction(instruction) {
   }
 }
 
-function startServerPing(client) {
+function startServerPing(client: SebServerClient): void {
   clearServerPingTimer();
   if (!client || !client.pingInterval || client.pingInterval <= 0) {
     return;
@@ -447,7 +527,6 @@ function startServerPing(client) {
       const result = await client.sendPing(confirmId);
       if (!result.success) {
         console.warn("[SEB] SEB Server ping failed:", result.error);
-        // Put the confirm back so it gets retried next tick.
         if (confirmId) pendingInstructionConfirms.unshift(confirmId);
         return;
       }
@@ -455,14 +534,14 @@ function startServerPing(client) {
         handleServerInstruction(result.instruction);
       }
     } catch (err) {
-      console.warn("[SEB] SEB Server ping failed:", err.message);
+      console.warn("[SEB] SEB Server ping failed:", (err as Error).message);
     } finally {
       pingInFlight = false;
     }
   }, client.pingInterval);
 }
 
-function selectExam(exams, configuredExamId) {
+function selectExam(exams: SebExamRecord[], configuredExamId: string): SebExamRecord {
   if (!Array.isArray(exams) || exams.length === 0) {
     throw new Error("SEB Server returned no running exams");
   }
@@ -482,19 +561,19 @@ function selectExam(exams, configuredExamId) {
   throw new Error("Multiple running exams are available, but exam selection UI is not implemented yet");
 }
 
-function pickServerStartUrl(exam) {
+function pickServerStartUrl(exam: SebExamRecord): string | null {
   if (!exam || typeof exam !== "object") return null;
-  // seb-server returns the start URL on the exam record under `url`. Older
-  // builds and seb-mac/seb-win parsers also accept `startURL` / `startUrl`.
-  for (const key of ["url", "startURL", "startUrl"]) {
+  for (const key of ["url", "startURL", "startUrl"] as const) {
     const value = exam[key];
     if (typeof value === "string" && value.length > 0) return value;
   }
   return null;
 }
 
-async function bootstrapServerSession(initialSession) {
-  if (!initialSession.canConnectToServer()) {
+async function bootstrapServerSession(
+  initialSession: SebSession,
+): Promise<{ session: SebSession; client: SebServerClient | null }> {
+  if (!initialSession.canConnectToServer() || !initialSession.sebServerUrl || !initialSession.sebServerConfiguration) {
     return { session: initialSession, client: null };
   }
 
@@ -507,60 +586,46 @@ async function bootstrapServerSession(initialSession) {
     clientSecret: serverConfig.clientSecret,
     discoveryEndpoint: serverConfig.apiDiscovery,
     pingInterval: serverConfig.pingInterval,
-    sebVersion: SPOOF_SEB_VERSION,
-    osName: SPOOF_OS_NAME,
+    sebVersion: SHOULD_SPOOF_WINDOWS_UA ? SPOOF_SEB_VERSION : serverInfo.sebVersion,
+    osName: SHOULD_SPOOF_WINDOWS_UA ? SPOOF_OS_NAME : serverInfo.osName,
     machineName: serverInfo.machineName,
-    userAgent: initialSession.userAgent || SPOOF_UA,
+    userAgent: initialSession.userAgent || (SHOULD_SPOOF_WINDOWS_UA ? SPOOF_UA : null),
   });
 
-  let result = await client.connect();
-  if (!result.success) {
-    throw new Error(result.error);
-  }
+  const connRes = await client.connect();
+  if (!connRes.success) throw new Error(connRes.error);
 
-  result = await client.authorize();
-  if (!result.success) {
-    throw new Error(result.error);
-  }
+  const authRes = await client.authorize();
+  if (!authRes.success) throw new Error(authRes.error);
 
-  result = await client.getAvailableExams();
-  if (!result.success) {
-    throw new Error(result.error);
-  }
+  const examsRes = await client.getAvailableExams();
+  if (!examsRes.success) throw new Error(examsRes.error);
 
-  const exam = selectExam(result.exams, serverConfig.exam);
+  const exam = selectExam(examsRes.exams, serverConfig.exam);
+  const examId = exam.examId ?? "";
 
-  result = await client.selectExam(exam.examId);
-  if (!result.success) {
-    throw new Error(result.error);
-  }
+  const selectRes = await client.selectExam(examId);
+  if (!selectRes.success) throw new Error(selectRes.error);
 
-  result = await client.establishConnection(exam.examId);
-  if (!result.success) {
-    throw new Error(result.error);
-  }
+  const establishRes = await client.establishConnection(examId);
+  if (!establishRes.success) throw new Error(establishRes.error);
 
-  result = await client.downloadExamConfig(exam.examId);
-  if (!result.success) {
-    throw new Error(result.error);
-  }
+  const configRes = await client.downloadExamConfig(examId);
+  if (!configRes.success) throw new Error(configRes.error);
 
-  const prefix = getSebPrefix(result.configBuffer);
+  const prefix = getSebPrefix(configRes.configBuffer);
   if (ENCRYPTED_SEB_PREFIXES.has(prefix)) {
-    throw new Error("Downloaded exam configuration is encrypted; encrypted server-delivered exam configs are not supported yet");
+    throw new Error(
+      "Downloaded exam configuration is encrypted; encrypted server-delivered exam configs are not supported yet",
+    );
   }
 
   const session = new SebSession();
-  session.loadFromBuffer(result.configBuffer);
+  session.loadFromBuffer(configRes.configBuffer);
   if (client.serverBrowserExamKey) {
     session.setServerBrowserExamKey(client.serverBrowserExamKey);
   }
 
-  // seb-server delivers the start URL on the exam record (as `exam.url`),
-  // not always inside the exam-config payload. Without this fall-back the
-  // kiosk would have nowhere to navigate after a successful join, even
-  // though seb-mac and seb-win-refactoring both happily resolve the same
-  // server-supplied start URL.
   if (!session.startUrl) {
     const fallback = pickServerStartUrl(exam);
     if (fallback) {
@@ -575,7 +640,7 @@ async function bootstrapServerSession(initialSession) {
   return { session, client };
 }
 
-async function loadSessionFromConfigPath(filePath) {
+async function loadSessionFromConfigPath(filePath: string): Promise<SebSession> {
   if (!fs.existsSync(filePath)) {
     throw new Error(`Cannot find config file: ${filePath}`);
   }
@@ -595,7 +660,7 @@ async function loadSessionFromConfigPath(filePath) {
   } catch (err) {
     dialog.showErrorBox(
       "SEB Server Error",
-      `Failed to bootstrap via SEB Server: ${err.message}`,
+      `Failed to bootstrap via SEB Server: ${(err as Error).message}`,
     );
   }
 
@@ -609,7 +674,11 @@ async function loadSessionFromConfigPath(filePath) {
   return sebSession;
 }
 
-async function promptForConfigImport() {
+async function promptForConfigImport(): Promise<ActionResult> {
+  if (!mainWindow) {
+    return { success: false, error: "Window is not ready" };
+  }
+
   const result = await dialog.showOpenDialog(mainWindow, {
     title: "Import SEB Config",
     properties: ["openFile"],
@@ -624,7 +693,9 @@ async function promptForConfigImport() {
   }
 
   const sebSession = await loadSessionFromConfigPath(result.filePaths[0]);
-  launchExamTarget(sebSession.startUrl, isLocalExamTarget(sebSession.startUrl));
+  if (sebSession.startUrl) {
+    launchExamTarget(sebSession.startUrl, isLocalExamTarget(sebSession.startUrl));
+  }
 
   return { success: true, startUrl: sebSession.startUrl };
 }
@@ -634,11 +705,11 @@ ipcMain.handle("get-url", () => {
   return webContents ? webContents.getURL() : "";
 });
 
-ipcMain.handle("log", (_, msg) => {
+ipcMain.handle("log", (_, msg: string) => {
   console.log("[SEB]", msg);
 });
 
-ipcMain.handle("try-quit", (_, password) => {
+ipcMain.handle("try-quit", (_, password: string) => {
   const sebSession = appState.getSession();
   const examActive = !!getExamWebContents();
 
@@ -677,9 +748,9 @@ ipcMain.handle("get-browser-exam-key", () => {
 
 ipcMain.handle("get-join-url", () => initialJoinUrl);
 ipcMain.handle("get-shell-state", () => buildShellState());
-ipcMain.handle("shell-action", (_, action) => runShellAction(action));
+ipcMain.handle("shell-action", (_, action: ShellAction) => runShellAction(action));
 
-ipcMain.handle("submit-join-exam", (_, data) => {
+ipcMain.handle("submit-join-exam", (_, data: JoinExamPayload): ActionResult => {
   try {
     const { startUrl, browserExamKey, quitPassword } = data;
     if (!startUrl) {
@@ -700,20 +771,20 @@ ipcMain.handle("submit-join-exam", (_, data) => {
 
     return { success: true };
   } catch (err) {
-    return { success: false, error: err.message };
+    return { success: false, error: (err as Error).message };
   }
 });
 
-ipcMain.handle("import-seb-config", async () => {
+ipcMain.handle("import-seb-config", async (): Promise<ActionResult> => {
   try {
     return await promptForConfigImport();
   } catch (err) {
-    return { success: false, error: err.message };
+    return { success: false, error: (err as Error).message };
   }
 });
 
 app.whenReady().then(async () => {
-  let startUrl = null;
+  let startUrl: string | null = null;
   let hasConfig = false;
 
   const sebArg = process.argv.find((arg) => arg.endsWith(".seb"));
@@ -722,13 +793,13 @@ app.whenReady().then(async () => {
     try {
       const sebSession = await loadSessionFromConfigPath(sebArg);
       startUrl = sebSession.startUrl;
-      hasConfig = true;
+      hasConfig = !!startUrl;
     } catch (err) {
-      dialog.showErrorBox("SEB Config Error", err.message);
+      dialog.showErrorBox("SEB Config Error", (err as Error).message);
     }
   }
 
-  if (hasConfig) {
+  if (hasConfig && startUrl) {
     pendingStartupTarget = {
       url: startUrl,
       isLocalFile: isLocalExamTarget(startUrl),
@@ -741,7 +812,7 @@ app.whenReady().then(async () => {
 app.on("before-quit", () => {
   clearServerPingTimer();
   if (sebServerClient) {
-    sebServerClient.disconnect().catch((err) => {
+    sebServerClient.disconnect().catch((err: Error) => {
       console.warn("[SEB] Failed to disconnect from SEB Server:", err.message);
     });
     sebServerClient = null;

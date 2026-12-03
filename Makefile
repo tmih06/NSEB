@@ -29,13 +29,13 @@ sync-sources:
 	@test -d $(SEB_WIN_DIR) || git clone --depth 1 $(SEB_WIN_REPO) $(SEB_WIN_DIR)
 
 install: sync-sources
-	npm --prefix $(SEB_LINUX_DIR) install
+	bun install --cwd $(SEB_LINUX_DIR)
 
 dev: install
-	npm --prefix $(SEB_LINUX_DIR) run dev
+	bun run --cwd $(SEB_LINUX_DIR) dev
 
 start:
-	npm --prefix $(SEB_LINUX_DIR) start
+	bun run --cwd $(SEB_LINUX_DIR) start
 
 serve:
 	./scripts/serve-local-test.sh
@@ -44,7 +44,7 @@ serve-down:
 	docker compose -f $(SEB_SERVER_DIR)/local-test/docker-compose.yml down -v --remove-orphans
 
 test:
-	node $(SEB_LINUX_DIR)/test/test.js
+	bun test --cwd $(SEB_LINUX_DIR)
 
 clean:
-	rm -rf $(SEB_LINUX_DIR)/node_modules
+	rm -rf $(SEB_LINUX_DIR)/node_modules $(SEB_LINUX_DIR)/dist $(SEB_LINUX_DIR)/dist-renderer $(SEB_LINUX_DIR)/dist-electron

@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: #f0f0f0;
+    color: #151515;
+    font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+    line-height: normal;
+    user-select: none;
+  }
+}
+
+@keyframes loading-pulse {
+  0% {
+    margin-left: 0;
+    width: 16%;
+  }
+  50% {
+    margin-left: 28%;
+    width: 48%;
+  }
+  100% {
+    margin-left: 84%;
+    width: 16%;
+  }
+}
+
+.seb-loading-active::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: #1e90ff;
+  animation: loading-pulse 1.15s ease-in-out infinite;
+}
