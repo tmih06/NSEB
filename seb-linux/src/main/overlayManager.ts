@@ -9,12 +9,12 @@ interface CursorMovePayload {
   movementY: number;
 }
 
-const MARKER_VIEW_SIZE = 14;
+const MARKER_VIEW_SIZE = 8;
 const MARKER_HTML = `<!DOCTYPE html>
 <html>
 <head><meta charset="UTF-8" /></head>
-<body style="margin:0;padding:0;background:transparent;overflow:hidden;width:14px;height:14px;display:flex;align-items:center;justify-content:center;pointer-events:none;user-select:none;">
-<span style="display:block;width:8px;height:8px;border-radius:9999px;background:#000000;box-shadow:0 0 0 1px rgba(255,255,255,0.85);"></span>
+<body style="margin:0;padding:0;background:transparent;overflow:hidden;width:${MARKER_VIEW_SIZE}px;height:${MARKER_VIEW_SIZE}px;display:flex;align-items:center;justify-content:center;pointer-events:none;user-select:none;">
+<span style="display:block;width:3px;height:3px;border-radius:9999px;background:#000000;box-shadow:0 0 0 1px rgba(255,255,255,0.8);"></span>
 </body>
 </html>`;
 
