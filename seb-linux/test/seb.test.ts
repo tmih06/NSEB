@@ -5,6 +5,7 @@ import zlib from "zlib";
 import { SebSession } from "../src/main/session";
 import * as crypto from "../src/main/crypto";
 import * as configParser from "../src/main/configParser";
+import { compositeBgra, formatScreenshotFilename } from "../src/main/screenshot";
 
 const EXAMPLE_SEB_PATH = path.join(import.meta.dir, "example.seb");
 
@@ -197,5 +198,37 @@ describe("Session", () => {
     expect(sess.quitPassword).toBe(crypto.sha256Hex("secret123"));
     expect(sess.getHeaderRequestHash("https://example.com/page")).toHaveLength(64);
     expect(sess.getHeaderConfigKeyHash("https://example.com/page")).toBeNull();
+  });
+});
+
+describe("Screenshot", () => {
+  test("formatScreenshotFilename produces timestamped PNG name", () => {
+    const dt = new Date(2026, 11, 3, 20, 32, 5, 42);
+    expect(formatScreenshotFilename(dt)).toBe("seb-screenshot-2026-12-03_20-32-05-042.png");
+  });
+
+  test("compositeBgra overlays exam view pixels onto base shell bitmap", () => {
+    const base = Buffer.alloc(4 * 4 * 4, 0x11);
+    const overlay = Buffer.alloc(2 * 2 * 4, 0x99);
+    const out = compositeBgra(
+      base,
+      { width: 4, height: 4 },
+      overlay,
+      { width: 2, height: 2 },
+      { width: 4, height: 4 },
+      { x: 1, y: 1, width: 2, height: 2 },
+    );
+
+    // Top-left corner (0,0) remains base (0x11)
+    expect(out[0]).toBe(0x11);
+    // Overlaid pixel at (1,1) is 0x99
+    const p11 = (1 * 4 + 1) * 4;
+    expect(out[p11]).toBe(0x99);
+    // Overlaid pixel at (2,2) is 0x99
+    const p22 = (2 * 4 + 2) * 4;
+    expect(out[p22]).toBe(0x99);
+    // Outside overlay at (3,3) remains base (0x11)
+    const p33 = (3 * 4 + 3) * 4;
+    expect(out[p33]).toBe(0x11);
   });
 });

@@ -3,18 +3,27 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  nativeImage,
   WebContentsView,
   type Session,
   type WebContents,
 } from "electron";
 import crypto from "crypto";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { SebSession } from "./session";
 import { SebServerClient, type SebExamRecord, type ServerInstruction } from "./serverClient";
 import * as configParser from "./configParser";
 import * as appState from "./appState";
-import type { ActionResult, JoinExamPayload, ShellAction, ShellState } from "../shared/types";
+import { compositeBgra, formatScreenshotFilename } from "./screenshot";
+import type {
+  ActionResult,
+  JoinExamPayload,
+  ScreenshotResult,
+  ShellAction,
+  ShellState,
+} from "../shared/types";
 
 // Electron 42 on Linux Wayland/Hyprland hits a Chromium Vulkan/EGL surface
 // incompatibility (`--ozone-platform=wayland is not compatible with Vulkan`)
@@ -113,6 +122,8 @@ function createMainWindow(): void {
     }
   });
 
+  wireScreenshotOnRightClick(mainWindow.webContents);
+
   mainWindow.webContents.on("did-finish-load", () => {
     shellLoaded = true;
     sendShellState();
@@ -182,6 +193,7 @@ function updateExamViewBounds(): void {
 function wireExamViewEvents(webContents: WebContents): void {
   const syncState = () => sendShellState();
 
+  wireScreenshotOnRightClick(webContents);
   webContents.on("did-start-loading", syncState);
   webContents.on("did-stop-loading", syncState);
   webContents.on("did-navigate", syncState);
@@ -364,6 +376,73 @@ async function runShellAction(action: ShellAction): Promise<ShellState> {
   }
 
   return buildShellState();
+}
+
+function getScreenshotDir(): string {
+  if (process.env.SEB_SCREENSHOT_DIR) {
+    return process.env.SEB_SCREENSHOT_DIR;
+  }
+  const baseDir = app.getPath("pictures") || app.getPath("downloads") || os.homedir();
+  return path.join(baseDir, "NSEB");
+}
+
+let screenshotInFlight = false;
+
+async function captureAndSaveScreenshot(): Promise<ScreenshotResult> {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return { success: false, error: "Window is not ready" };
+  }
+
+  try {
+    const baseImg = await mainWindow.webContents.capturePage();
+    const baseSize = baseImg.getSize();
+    let pngBuffer: Buffer;
+
+    if (examView && examView.webContents && !examView.webContents.isDestroyed()) {
+      const viewImg = await examView.webContents.capturePage();
+      const viewSize = viewImg.getSize();
+      const [contentW, contentH] = mainWindow.getContentSize();
+      const composited = compositeBgra(
+        baseImg.toBitmap(),
+        baseSize,
+        viewImg.toBitmap(),
+        viewSize,
+        { width: contentW, height: contentH },
+        examView.getBounds(),
+      );
+      pngBuffer = nativeImage.createFromBitmap(composited, baseSize).toPNG();
+    } else {
+      pngBuffer = baseImg.toPNG();
+    }
+
+    const outDir = getScreenshotDir();
+    fs.mkdirSync(outDir, { recursive: true });
+    const filePath = path.join(outDir, formatScreenshotFilename());
+    fs.writeFileSync(filePath, pngBuffer);
+    console.log("[SEB] Screenshot saved:", filePath);
+    return { success: true, filePath };
+  } catch (err) {
+    const message = (err as Error).message || "unknown error";
+    console.warn("[SEB] Failed to save screenshot:", message);
+    return { success: false, error: message };
+  }
+}
+
+function wireScreenshotOnRightClick(webContents: WebContents): void {
+  webContents.on("context-menu", (event) => {
+    event.preventDefault();
+    if (screenshotInFlight) return;
+    screenshotInFlight = true;
+    void captureAndSaveScreenshot()
+      .then((result) => {
+        if (shellLoaded && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("screenshot-saved", result);
+        }
+      })
+      .finally(() => {
+        screenshotInFlight = false;
+      });
+  });
 }
 
 function getSebPrefix(buffer: Buffer): string {

@@ -1,5 +1,11 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
-import type { JoinExamPayload, SebApi, ShellAction, ShellState } from "../shared/types";
+import type {
+  JoinExamPayload,
+  ScreenshotResult,
+  SebApi,
+  ShellAction,
+  ShellState,
+} from "../shared/types";
 
 const api: SebApi = {
   getUrl: () => ipcRenderer.invoke("get-url"),
@@ -13,6 +19,11 @@ const api: SebApi = {
     const listener = (_: IpcRendererEvent, state: ShellState) => cb(state);
     ipcRenderer.on("shell-state", listener);
     return () => ipcRenderer.removeListener("shell-state", listener);
+  },
+  onScreenshotSaved: (cb: (result: ScreenshotResult) => void) => {
+    const listener = (_: IpcRendererEvent, result: ScreenshotResult) => cb(result);
+    ipcRenderer.on("screenshot-saved", listener);
+    return () => ipcRenderer.removeListener("screenshot-saved", listener);
   },
   runShellAction: (action: ShellAction) => ipcRenderer.invoke("shell-action", action),
   sendLog: (msg: string) => ipcRenderer.invoke("log", msg),

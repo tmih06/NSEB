@@ -42,11 +42,18 @@ export interface SebServerInfo {
   machineName: string;
 }
 
+export interface ScreenshotResult {
+  success: boolean;
+  filePath?: string;
+  error?: string;
+}
+
 export interface SebApi {
   getUrl: () => Promise<string>;
   onUrlUpdate: (cb: (url: string) => void) => () => void;
   getShellState: () => Promise<ShellState>;
   onShellState: (cb: (state: ShellState) => void) => () => void;
+  onScreenshotSaved: (cb: (result: ScreenshotResult) => void) => () => void;
   runShellAction: (action: ShellAction) => Promise<ShellState>;
   sendLog: (msg: string) => Promise<void>;
   tryQuit: (password: string) => Promise<boolean>;

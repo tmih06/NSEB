@@ -23,25 +23,33 @@ export default function App() {
   const [shellState, setShellState] = useState<ShellState>(DEFAULT_STATE);
   const [initError, setInitError] = useState<string | null>(null);
   const [quitModalOpen, setQuitModalOpen] = useState(false);
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; tone: "error" | "info" } | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  const showToast = useCallback((message: string) => {
+  const showToast = useCallback((message: string, tone: "error" | "info" = "error") => {
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
-    setToastMessage(message);
+    setToast({ message, tone });
     toastTimerRef.current = window.setTimeout(() => {
-      setToastMessage(null);
+      setToast(null);
       toastTimerRef.current = null;
     }, 2800);
   }, []);
 
   useEffect(() => {
-    const unsubscribe = window.sebAPI.onShellState((next) => {
+    const unsubscribeState = window.sebAPI.onShellState((next) => {
       setShellState(next);
       if (!next.examActive) {
         setQuitModalOpen(false);
+      }
+    });
+
+    const unsubscribeScreenshot = window.sebAPI.onScreenshotSaved((result) => {
+      if (result.success && result.filePath) {
+        showToast(`Screenshot saved: ${result.filePath}`, "info");
+      } else {
+        showToast(`Failed to save screenshot: ${result.error || "unknown error"}`, "error");
       }
     });
 
@@ -56,12 +64,13 @@ export default function App() {
       });
 
     return () => {
-      unsubscribe();
+      unsubscribeState();
+      unsubscribeScreenshot();
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
     };
-  }, []);
+  }, [showToast]);
 
   const handleShellAction = useCallback(
     async (action: ShellAction) => {
@@ -137,9 +146,15 @@ export default function App() {
         onConfirm={(pw) => window.sebAPI.tryQuit(pw)}
       />
 
-      {toastMessage && (
-        <div className="fixed right-[18px] bottom-[56px] max-w-[320px] px-3 py-2.5 border border-[#c94d3f]/25 rounded-md bg-[#c94d3f]/10 text-[#922f24] shadow-[0_12px_30px_rgba(0,0,0,0.1)] z-50">
-          {toastMessage}
+      {toast && (
+        <div
+          className={`fixed right-[18px] bottom-[56px] max-w-[420px] break-all px-3 py-2.5 border rounded-md shadow-[0_12px_30px_rgba(0,0,0,0.1)] z-50 ${
+            toast.tone === "info"
+              ? "border-[#1e90ff]/35 bg-[#dff1ff] text-[#151515]"
+              : "border-[#c94d3f]/25 bg-[#c94d3f]/10 text-[#922f24]"
+          }`}
+        >
+          {toast.message}
         </div>
       )}
     </div>
