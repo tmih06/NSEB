@@ -37,3 +37,18 @@
   background: #1e90ff;
   animation: loading-pulse 1.15s ease-in-out infinite;
 }
+
+@keyframes screenshot-dot-runout {
+  0% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(0);
+    opacity: 0;
+  }
+}
+
+.seb-screenshot-dot {
+  animation: screenshot-dot-runout 2s linear forwards;
+}

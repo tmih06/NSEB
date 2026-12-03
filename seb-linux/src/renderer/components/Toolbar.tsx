@@ -5,11 +5,18 @@ import reloadIcon from "../../assets/seb-reload.png";
 interface ToolbarProps {
   examActive: boolean;
   isLoading: boolean;
+  screenshotPulseKey: number;
   onAction: (action: ShellAction) => void;
   onQuit: () => void;
 }
 
-export function Toolbar({ examActive, isLoading, onAction, onQuit }: ToolbarProps) {
+export function Toolbar({
+  examActive,
+  isLoading,
+  screenshotPulseKey,
+  onAction,
+  onQuit,
+}: ToolbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuWrapRef = useRef<HTMLDivElement | null>(null);
 
@@ -45,11 +52,18 @@ export function Toolbar({ examActive, isLoading, onAction, onQuit }: ToolbarProp
             title="Menu"
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((prev) => !prev)}
-            className="w-[30px] h-[30px] border border-transparent rounded inline-flex flex-col gap-[3px] items-center justify-center cursor-pointer transition-colors hover:bg-[#dff1ff] hover:border-[#1e90ff] active:bg-[#cfeaff]"
+            className="relative w-[30px] h-[30px] border border-transparent rounded inline-flex flex-col gap-[3px] items-center justify-center cursor-pointer transition-colors hover:bg-[#dff1ff] hover:border-[#1e90ff] active:bg-[#cfeaff]"
           >
             <span className="w-[14px] h-[2px] rounded-full bg-[#4b4b4b]" />
             <span className="w-[14px] h-[2px] rounded-full bg-[#4b4b4b]" />
             <span className="w-[14px] h-[2px] rounded-full bg-[#4b4b4b]" />
+            {screenshotPulseKey > 0 && (
+              <span
+                key={screenshotPulseKey}
+                aria-hidden="true"
+                className="pointer-events-none absolute top-[2px] right-[2px] w-[7px] h-[7px] rounded-full bg-[#1e90ff] seb-screenshot-dot"
+              />
+            )}
           </button>
 
           {menuOpen && (
