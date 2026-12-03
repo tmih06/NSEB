@@ -47,4 +47,4 @@ test:
 	bun test --cwd $(SEB_LINUX_DIR)
 
 clean:
-	rm -rf $(SEB_LINUX_DIR)/node_modules $(SEB_LINUX_DIR)/dist $(SEB_LINUX_DIR)/dist-electron
+	rm -rf $(SEB_LINUX_DIR)/node_modules $(SEB_LINUX_DIR)/dist $(SEB_LINUX_DIR)/dist-renderer $(SEB_LINUX_DIR)/dist-electron

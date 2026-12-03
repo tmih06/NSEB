@@ -26,13 +26,13 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Sync version from tag
-        working-directory: seb-linux
-        run: bun -e "const tag='${{ github.ref_name }}'.split('/').pop().replace(/^v/,'');const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.version=tag;fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
-
       - name: Install dependencies
         working-directory: seb-linux
         run: bun install --frozen-lockfile
+
+      - name: Sync version from tag
+        working-directory: seb-linux
+        run: bun -e "const tag='${{ github.ref_name }}'.split('/').pop().replace(/^v/,'');const fs=require('fs');const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));pkg.version=tag;fs.writeFileSync('package.json',JSON.stringify(pkg,null,2)+'\n');"
 
       - name: Run tests & typecheck
         working-directory: seb-linux

@@ -102,7 +102,7 @@ function createMainWindow(): void {
       console.error("[SEB] Failed to load dev server URL:", err);
     });
   } else {
-    mainWindow.loadFile(path.join(appRoot, "dist/index.html")).catch((err) => {
+    mainWindow.loadFile(path.join(appRoot, "dist-renderer/index.html")).catch((err) => {
       console.error("[SEB] Failed to load shell HTML:", err);
     });
   }
