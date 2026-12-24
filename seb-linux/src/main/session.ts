@@ -3,6 +3,7 @@ import os from "os";
 import * as crypto from "./crypto";
 import * as configParser from "./configParser";
 import type { PlistDict } from "./configParser";
+import { parseUrlFilterRules, type ClipboardPolicy, type UrlFilterRule } from "./lockdown";
 import type { JoinExamPayload, SebServerConfiguration, SebServerInfo } from "../shared/types";
 
 export class SebSession {
@@ -14,13 +15,29 @@ export class SebSession {
   examKeySalt: string | null = null;
   quitPassword: string | null = null;
   quitUrl: string | null = null;
+  quitUrlConfirm = true;
   sebServerUrl: string | null = null;
   sebServerOauth2 = false;
   sebServerConfiguration: SebServerConfiguration | null = null;
   userAgent: string | null = null;
-  urlFilterRules: unknown[] = [];
+  urlFilterEnable = false;
+  urlFilterEnableContentFilter = false;
+  urlFilterRules: UrlFilterRule[] = [];
   allowQuit = true;
   hasSettingsPassword = false;
+  allowedDisplaysMaxNumber = 1;
+  allowDisplayMirroring = false;
+  allowBrowsingBackForward = false;
+  browserWindowAllowReload = true;
+  showReloadButton = true;
+  allowDownloads = false;
+  allowUploads = false;
+  allowPrint = false;
+  blockPopUpWindows = true;
+  newBrowserWindowByLinkPolicy = 1;
+  enablePrintScreen = false;
+  allowScreenSharing = false;
+  clipboardPolicy: ClipboardPolicy = "isolated";
 
   loadFromFile(filePath: string): this {
     const buf = fs.readFileSync(filePath);
@@ -52,6 +69,18 @@ export class SebSession {
       this.quitPassword = crypto.sha256Hex(quitPassword);
     }
     this.allowQuit = true;
+    this.allowedDisplaysMaxNumber = 1;
+    this.allowDisplayMirroring = false;
+    this.allowBrowsingBackForward = false;
+    this.browserWindowAllowReload = true;
+    this.showReloadButton = true;
+    this.allowDownloads = false;
+    this.allowUploads = false;
+    this.allowPrint = false;
+    this.blockPopUpWindows = true;
+    this.enablePrintScreen = false;
+    this.allowScreenSharing = false;
+    this.clipboardPolicy = "isolated";
     return this;
   }
 
@@ -63,6 +92,7 @@ export class SebSession {
       configParser.getString(s, "hashedQuitPassword", null) ||
       configParser.getString(s, "quitPassword", null);
     this.quitUrl = configParser.getString(s, "quitURL", null);
+    this.quitUrlConfirm = configParser.getBool(s, "quitURLConfirm", true) ?? true;
     this.allowQuit = configParser.getBool(s, "allowQuit", true) ?? true;
     this.hasSettingsPassword = !!configParser.getString(s, "hashedSettingsPassword", null);
 
@@ -92,8 +122,38 @@ export class SebSession {
     else if (uaMacMode === 1 && uaMac) this.userAgent = uaMac;
     else if (uaGeneric) this.userAgent = uaGeneric;
 
-    const rules = s["URLFilterRules"] ?? s["urlFilterRules"];
-    this.urlFilterRules = Array.isArray(rules) ? rules : [];
+    this.urlFilterEnable = configParser.getBool(s, "URLFilterEnable", false) ?? false;
+    this.urlFilterEnableContentFilter =
+      configParser.getBool(s, "URLFilterEnableContentFilter", false) ?? false;
+    this.urlFilterRules = parseUrlFilterRules(s["URLFilterRules"] ?? s["urlFilterRules"]);
+
+    this.allowedDisplaysMaxNumber = Math.max(
+      1,
+      configParser.getInt(s, "allowedDisplaysMaxNumber", 1),
+    );
+    this.allowDisplayMirroring = configParser.getBool(s, "allowDisplayMirroring", false) ?? false;
+    this.allowBrowsingBackForward =
+      configParser.getBool(s, "allowBrowsingBackForward", false) ?? false;
+    this.browserWindowAllowReload =
+      configParser.getBool(s, "browserWindowAllowReload", true) ?? true;
+    this.showReloadButton = configParser.getBool(s, "showReloadButton", true) ?? true;
+
+    const allowDownUploads = configParser.getBool(s, "allowDownUploads", false) ?? false;
+    this.allowDownloads = configParser.getBool(s, "allowDownloads") ?? allowDownUploads;
+    this.allowUploads = configParser.getBool(s, "allowUploads") ?? allowDownUploads;
+    this.allowPrint = configParser.getBool(s, "allowPrint", false) ?? false;
+    this.blockPopUpWindows = configParser.getBool(s, "blockPopUpWindows", true) ?? true;
+    this.newBrowserWindowByLinkPolicy = configParser.getInt(
+      s,
+      "newBrowserWindowByLinkPolicy",
+      1,
+    );
+    this.enablePrintScreen = configParser.getBool(s, "enablePrintScreen", false) ?? false;
+    this.allowScreenSharing = configParser.getBool(s, "allowScreenSharing", false) ?? false;
+
+    const rawClipboard = configParser.getInt(s, "clipboardPolicy", 2);
+    this.clipboardPolicy =
+      rawClipboard === 0 ? "allow" : rawClipboard === 1 ? "block" : "isolated";
 
     const rawSalt = s["examKeySalt"];
     if (Buffer.isBuffer(rawSalt)) {

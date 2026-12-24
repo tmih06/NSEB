@@ -4,6 +4,7 @@ import { Toolbar } from "./components/Toolbar";
 import { JoinCard } from "./components/JoinCard";
 import { Taskbar } from "./components/Taskbar";
 import { QuitModal } from "./components/QuitModal";
+import { LockOverlay } from "./components/LockOverlay";
 
 const DEFAULT_STATE: ShellState = {
   examActive: false,
@@ -17,12 +18,17 @@ const DEFAULT_STATE: ShellState = {
   allowQuit: true,
   requiresQuitPassword: false,
   quitEnabled: true,
+  allowReload: true,
+  showReloadButton: true,
+  allowBackForward: false,
+  lockState: null,
 };
 
 export default function App() {
   const [shellState, setShellState] = useState<ShellState>(DEFAULT_STATE);
   const [initError, setInitError] = useState<string | null>(null);
   const [quitModalOpen, setQuitModalOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -38,11 +44,23 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    void window.sebAPI.setOverlayVisible(quitModalOpen || menuOpen);
+  }, [quitModalOpen, menuOpen]);
+
+  useEffect(() => {
     const unsubscribeState = window.sebAPI.onShellState((next) => {
       setShellState(next);
       if (!next.examActive) {
         setQuitModalOpen(false);
       }
+    });
+
+    const unsubscribeToast = window.sebAPI.onToast((message) => {
+      showToast(message);
+    });
+
+    const unsubscribeQuitConfirm = window.sebAPI.onRequestQuitConfirm(() => {
+      setQuitModalOpen(true);
     });
 
     window.sebAPI
@@ -57,11 +75,13 @@ export default function App() {
 
     return () => {
       unsubscribeState();
+      unsubscribeToast();
+      unsubscribeQuitConfirm();
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
     };
-  }, []);
+  }, [showToast]);
 
   const handleShellAction = useCallback(
     async (action: ShellAction) => {
@@ -105,8 +125,11 @@ export default function App() {
       <Toolbar
         examActive={shellState.examActive}
         isLoading={shellState.isLoading}
+        allowReload={shellState.allowReload}
+        showReloadButton={shellState.showReloadButton}
         onAction={(action) => void handleShellAction(action)}
         onQuit={() => void handleQuit()}
+        onMenuOpenChange={setMenuOpen}
       />
 
       <main className="relative overflow-hidden bg-white">
@@ -124,6 +147,14 @@ export default function App() {
             externalError={initError}
             onJoin={(payload) => window.sebAPI.submitJoinExam(payload)}
             onImport={() => window.sebAPI.importSebConfig()}
+          />
+        )}
+
+        {shellState.examActive && shellState.lockState && (
+          <LockOverlay
+            lockState={shellState.lockState}
+            onReturnToExam={() => window.sebAPI.returnToExam()}
+            onUnlockServerLock={(pw) => window.sebAPI.unlockServerLock(pw)}
           />
         )}
       </main>

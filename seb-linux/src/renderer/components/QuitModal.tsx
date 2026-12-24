@@ -74,21 +74,23 @@ export function QuitModal({ open, requiresPassword, onCancel, onConfirm }: QuitM
             : "Confirm that Safe Exam Browser should be closed."}
         </p>
 
-        <label className="block mb-4">
-          <span className="block mb-[7px] text-[13px] font-semibold">Quit Password</span>
-          <input
-            ref={inputRef}
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") void handleConfirm();
-            }}
-            autoComplete="off"
-            placeholder="Quit password"
-            className="w-full h-[42px] px-3 border border-[#c1c1c1] rounded-md bg-white text-[#151515] placeholder:text-[#757575] select-text focus:outline-1 focus:outline-[#1e90ff] focus:outline-offset-0"
-          />
-        </label>
+        {requiresPassword && (
+          <label className="block mb-4">
+            <span className="block mb-[7px] text-[13px] font-semibold">Quit Password</span>
+            <input
+              ref={inputRef}
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void handleConfirm();
+              }}
+              autoComplete="off"
+              placeholder="Quit password"
+              className="w-full h-[42px] px-3 border border-[#c1c1c1] rounded-md bg-white text-[#151515] placeholder:text-[#757575] select-text focus:outline-1 focus:outline-[#1e90ff] focus:outline-offset-0"
+            />
+          </label>
+        )}
 
         {error && (
           <div className="mt-3 px-3 py-2.5 border border-[#c94d3f]/25 rounded-md bg-[#c94d3f]/10 text-[#922f24]">

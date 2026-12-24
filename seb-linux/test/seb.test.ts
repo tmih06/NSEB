@@ -5,6 +5,14 @@ import zlib from "zlib";
 import { SebSession } from "../src/main/session";
 import * as crypto from "../src/main/crypto";
 import * as configParser from "../src/main/configParser";
+import {
+  checkDisplayViolation,
+  isUrlAllowed,
+  matchesQuitUrl,
+  parseUrlFilterRules,
+  shouldBlockInputEvent,
+  type InputLockdownPolicy,
+} from "../src/main/lockdown";
 
 const EXAMPLE_SEB_PATH = path.join(import.meta.dir, "example.seb");
 
@@ -197,5 +205,121 @@ describe("Session", () => {
     expect(sess.quitPassword).toBe(crypto.sha256Hex("secret123"));
     expect(sess.getHeaderRequestHash("https://example.com/page")).toHaveLength(64);
     expect(sess.getHeaderConfigKeyHash("https://example.com/page")).toBeNull();
+    expect(sess.allowedDisplaysMaxNumber).toBe(1);
+    expect(sess.allowDownloads).toBe(false);
+    expect(sess.allowPrint).toBe(false);
+    expect(sess.allowBrowsingBackForward).toBe(false);
+    expect(sess.clipboardPolicy).toBe("isolated");
+  });
+
+  test("SebSession extracts lockdown settings from .seb config", () => {
+    const sess = new SebSession();
+    sess.loadFromFile(EXAMPLE_SEB_PATH);
+    expect(sess.allowedDisplaysMaxNumber).toBe(1);
+    expect(sess.allowDisplayMirroring).toBe(false);
+    expect(sess.allowBrowsingBackForward).toBe(false);
+    expect(sess.allowDownloads).toBe(true);
+    expect(sess.blockPopUpWindows).toBe(true);
+    expect(sess.allowScreenSharing).toBe(false);
+    expect(sess.enablePrintScreen).toBe(false);
+  });
+});
+
+describe("Lockdown", () => {
+  test("checkDisplayViolation blocks multiple displays unless mirroring is allowed", () => {
+    const single = [{ id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } }];
+    expect(checkDisplayViolation(single, 1, 1, false)).toBeNull();
+
+    const dualExtended = [
+      { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+      { id: 2, bounds: { x: 1920, y: 0, width: 1920, height: 1080 } },
+    ];
+    const violation = checkDisplayViolation(dualExtended, 1, 1, false);
+    expect(violation).not.toBeNull();
+    expect(violation!.count).toBe(2);
+    expect(violation!.maxAllowed).toBe(1);
+    expect(violation!.extraDisplays).toHaveLength(1);
+    expect(violation!.extraDisplays[0].id).toBe(2);
+
+    // Allowed when config permits 2 displays
+    expect(checkDisplayViolation(dualExtended, 1, 2, false)).toBeNull();
+
+    // Mirrored displays share identical bounds
+    const dualMirrored = [
+      { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+      { id: 2, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    ];
+    expect(checkDisplayViolation(dualMirrored, 1, 1, false)).not.toBeNull();
+    expect(checkDisplayViolation(dualMirrored, 1, 1, true)).toBeNull();
+  });
+
+  test("URL filter evaluates block rules before allow rules and defaults to block", () => {
+    const rules = parseUrlFilterRules([
+      { active: true, action: 1, expression: "https://*.example.com/*", regex: false },
+      { active: true, action: 0, expression: "https://cheat.example.com/*", regex: false },
+      { active: false, action: 1, expression: "https://inactive.org/*", regex: false },
+      { active: true, action: 1, expression: "^https://sso\\.campus\\.edu/auth", regex: true },
+    ]);
+
+    expect(isUrlAllowed("https://lms.example.com/quiz/1", rules)).toBe(true);
+    expect(isUrlAllowed("https://cheat.example.com/answers", rules)).toBe(false);
+    expect(isUrlAllowed("https://inactive.org/page", rules)).toBe(false);
+    expect(isUrlAllowed("https://sso.campus.edu/auth/login", rules)).toBe(true);
+    expect(isUrlAllowed("https://google.com/search?q=help", rules)).toBe(false);
+    expect(isUrlAllowed("https://quit.example.com/done", rules, "https://quit.example.com/done")).toBe(
+      true,
+    );
+  });
+
+  test("matchesQuitUrl normalizes trailing slash and hash fragments", () => {
+    expect(matchesQuitUrl("https://exam.edu/quit#top", "https://exam.edu/quit")).toBe(true);
+    expect(matchesQuitUrl("https://exam.edu/", "https://exam.edu")).toBe(true);
+    expect(matchesQuitUrl("https://exam.edu/other", "https://exam.edu/quit")).toBe(false);
+  });
+
+  test("shouldBlockInputEvent blocks escape, DevTools, and restricted shortcuts", () => {
+    const strictPolicy: InputLockdownPolicy = {
+      examActive: true,
+      allowReload: false,
+      allowBackForward: false,
+      allowPrint: false,
+      enablePrintScreen: false,
+      clipboardPolicy: "block",
+    };
+
+    expect(shouldBlockInputEvent({ key: "F12" }, strictPolicy)).toBe(true);
+    expect(shouldBlockInputEvent({ key: "I", control: true, shift: true }, strictPolicy)).toBe(true);
+    expect(shouldBlockInputEvent({ key: "F4", alt: true }, strictPolicy)).toBe(true);
+    expect(shouldBlockInputEvent({ key: "Tab", alt: true }, strictPolicy)).toBe(true);
+    expect(shouldBlockInputEvent({ key: "F11" }, strictPolicy)).toBe(true);
+    expect(shouldBlockInputEvent({ key: "Meta", meta: true }, strictPolicy)).toBe(true);
+    expect(shouldBlockInputEvent({ key: "w", control: true }, strictPolicy)).toBe(true);
+    expect(shouldBlockInputEvent({ key: "q", control: true }, strictPolicy)).toBe(true);
+    expect(shouldBlockInputEvent({ key: "p", control: true }, strictPolicy)).toBe(true);
+    expect(shouldBlockInputEvent({ key: "PrintScreen" }, strictPolicy)).toBe(true);
+    expect(shouldBlockInputEvent({ key: "F5" }, strictPolicy)).toBe(true);
+    expect(shouldBlockInputEvent({ key: "r", control: true }, strictPolicy)).toBe(true);
+    expect(shouldBlockInputEvent({ key: "ArrowLeft", alt: true }, strictPolicy)).toBe(true);
+    expect(shouldBlockInputEvent({ key: "c", control: true }, strictPolicy)).toBe(true);
+    expect(shouldBlockInputEvent({ key: "v", control: true }, strictPolicy)).toBe(true);
+
+    // Normal typing remains allowed
+    expect(shouldBlockInputEvent({ key: "a" }, strictPolicy)).toBe(false);
+    expect(shouldBlockInputEvent({ key: "Enter" }, strictPolicy)).toBe(false);
+    expect(shouldBlockInputEvent({ key: "Tab" }, strictPolicy)).toBe(false);
+
+    // Isolated clipboard allows in-app Ctrl+C/V while system clipboard is cleared on boundaries
+    const isolatedPolicy: InputLockdownPolicy = {
+      ...strictPolicy,
+      allowReload: true,
+      clipboardPolicy: "isolated",
+    };
+    expect(shouldBlockInputEvent({ key: "c", control: true }, isolatedPolicy)).toBe(false);
+    expect(shouldBlockInputEvent({ key: "r", control: true }, isolatedPolicy)).toBe(false);
+
+    // Before exam starts, DevTools is still blocked while normal shortcuts work
+    const preExamPolicy: InputLockdownPolicy = { ...strictPolicy, examActive: false };
+    expect(shouldBlockInputEvent({ key: "F12" }, preExamPolicy)).toBe(true);
+    expect(shouldBlockInputEvent({ key: "v", control: true }, preExamPolicy)).toBe(false);
   });
 });

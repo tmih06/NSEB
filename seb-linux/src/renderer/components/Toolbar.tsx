@@ -5,18 +5,28 @@ import reloadIcon from "../../assets/seb-reload.png";
 interface ToolbarProps {
   examActive: boolean;
   isLoading: boolean;
+  allowReload: boolean;
+  showReloadButton: boolean;
   onAction: (action: ShellAction) => void;
   onQuit: () => void;
+  onMenuOpenChange: (open: boolean) => void;
 }
 
 export function Toolbar({
   examActive,
   isLoading,
+  allowReload,
+  showReloadButton,
   onAction,
   onQuit,
+  onMenuOpenChange,
 }: ToolbarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    onMenuOpenChange(menuOpen);
+  }, [menuOpen, onMenuOpenChange]);
 
   useEffect(() => {
     function handleOutsideClick(event: MouseEvent) {
@@ -32,15 +42,17 @@ export function Toolbar({
   return (
     <header className="relative h-[42px] bg-[#f0f0f0] border-b border-[#d3d3d3] px-[5px]">
       <div className="h-full flex items-center gap-1">
-        <button
-          type="button"
-          title="Reload"
-          disabled={!examActive}
-          onClick={() => onAction("reload")}
-          className="w-[30px] h-[30px] border border-transparent rounded inline-flex items-center justify-center cursor-pointer transition-colors enabled:hover:bg-[#dff1ff] enabled:hover:border-[#1e90ff] enabled:active:bg-[#cfeaff] disabled:cursor-default disabled:opacity-30"
-        >
-          <img src={reloadIcon} alt="" className="w-[18px] h-[18px] object-contain" />
-        </button>
+        {showReloadButton && (
+          <button
+            type="button"
+            title="Reload"
+            disabled={!examActive || !allowReload}
+            onClick={() => onAction("reload")}
+            className="w-[30px] h-[30px] border border-transparent rounded inline-flex items-center justify-center cursor-pointer transition-colors enabled:hover:bg-[#dff1ff] enabled:hover:border-[#1e90ff] enabled:active:bg-[#cfeaff] disabled:cursor-default disabled:opacity-30"
+          >
+            <img src={reloadIcon} alt="" className="w-[18px] h-[18px] object-contain" />
+          </button>
+        )}
 
         <div className="flex-1" />
 
@@ -61,21 +73,23 @@ export function Toolbar({
             <div className="absolute top-[calc(100%+6px)] right-0 min-w-[210px] p-1.5 border border-[#d3d3d3] rounded-md bg-white shadow-[0_12px_30px_rgba(0,0,0,0.1)] z-30">
               <button
                 type="button"
+                disabled={!examActive}
                 onClick={() => {
                   setMenuOpen(false);
                   onAction("go-home");
                 }}
-                className="w-full px-2.5 py-[9px] border border-transparent rounded text-left cursor-pointer hover:bg-[#dff1ff] hover:border-[#1e90ff]"
+                className="w-full px-2.5 py-[9px] border border-transparent rounded text-left cursor-pointer enabled:hover:bg-[#dff1ff] enabled:hover:border-[#1e90ff] disabled:opacity-40 disabled:cursor-default"
               >
                 Open Start Page
               </button>
               <button
                 type="button"
+                disabled={!examActive || !allowReload}
                 onClick={() => {
                   setMenuOpen(false);
                   onAction("reload");
                 }}
-                className="w-full px-2.5 py-[9px] border border-transparent rounded text-left cursor-pointer hover:bg-[#dff1ff] hover:border-[#1e90ff]"
+                className="w-full px-2.5 py-[9px] border border-transparent rounded text-left cursor-pointer enabled:hover:bg-[#dff1ff] enabled:hover:border-[#1e90ff] disabled:opacity-40 disabled:cursor-default"
               >
                 Reload Page
               </button>
