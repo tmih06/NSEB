@@ -13,6 +13,7 @@ import {
   shouldBlockInputEvent,
   type InputLockdownPolicy,
 } from "../src/main/lockdown";
+import { buildWindowsSpoofScript, SPOOF_OS_NAME, SPOOF_UA } from "../src/shared/windowsSpoof";
 
 const EXAMPLE_SEB_PATH = path.join(import.meta.dir, "example.seb");
 
@@ -321,5 +322,48 @@ describe("Lockdown", () => {
     const preExamPolicy: InputLockdownPolicy = { ...strictPolicy, examActive: false };
     expect(shouldBlockInputEvent({ key: "F12" }, preExamPolicy)).toBe(true);
     expect(shouldBlockInputEvent({ key: "v", control: true }, preExamPolicy)).toBe(false);
+  });
+});
+
+describe("Windows Agent Spoofing", () => {
+  test("SPOOF_UA and SPOOF_OS_NAME identify as Windows SEB client", () => {
+    expect(SPOOF_UA).toContain("Windows NT 10.0; Win64; x64");
+    expect(SPOOF_UA).toContain("SEB/");
+    expect(SPOOF_OS_NAME).toContain("Windows");
+  });
+
+  test("buildWindowsSpoofScript overrides navigator.platform and navigator.userAgentData", async () => {
+    const mockProto = { platform: "Linux x86_64" };
+    const mockNav = Object.create(mockProto) as {
+      platform: string;
+      oscpu?: string;
+      userAgentData?: {
+        platform: string;
+        mobile: boolean;
+        brands: Array<{ brand: string; version: string }>;
+        toJSON: () => { platform: string; mobile: boolean };
+        getHighEntropyValues: (hints: string[]) => Promise<Record<string, unknown>>;
+      };
+    };
+
+    const fn = new Function("globalThis", buildWindowsSpoofScript());
+    fn({ navigator: mockNav });
+
+    expect(mockNav.platform).toBe("Win32");
+    expect(mockNav.oscpu).toBe("Windows NT 10.0; Win64; x64");
+    expect(mockNav.userAgentData?.platform).toBe("Windows");
+    expect(mockNav.userAgentData?.mobile).toBe(false);
+    expect(mockNav.userAgentData?.toJSON().platform).toBe("Windows");
+
+    const high = await mockNav.userAgentData!.getHighEntropyValues([
+      "platform",
+      "platformVersion",
+      "architecture",
+      "bitness",
+    ]);
+    expect(high.platform).toBe("Windows");
+    expect(high.platformVersion).toBe("15.0.0");
+    expect(high.architecture).toBe("x86");
+    expect(high.bitness).toBe("64");
   });
 });

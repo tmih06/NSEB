@@ -26,6 +26,14 @@ import {
   type DisplayViolation,
   type InputLockdownPolicy,
 } from "./lockdown";
+import {
+  SPOOF_OS_NAME,
+  SPOOF_SEB_VERSION,
+  SPOOF_SEC_CH_UA,
+  SPOOF_SEC_CH_UA_MOBILE,
+  SPOOF_SEC_CH_UA_PLATFORM,
+  SPOOF_UA,
+} from "../shared/windowsSpoof";
 import type {
   ActionResult,
   JoinExamPayload,
@@ -77,12 +85,8 @@ const SEB_REQUEST_HASH = "X-SafeExamBrowser-RequestHash";
 const SEB_CONFIG_KEY_HASH = "X-SafeExamBrowser-ConfigKeyHash";
 
 // Windows client spoof on Linux: exam servers allow-list SEB by OS/version and
-// read the browser UA; Linux clients get rejected.
+// read the browser UA / client hints; Linux clients get rejected.
 const SHOULD_SPOOF_WINDOWS_UA = process.platform === "linux";
-const SPOOF_UA =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 SEB/3.6.0.517";
-const SPOOF_OS_NAME = "Windows 10 Pro";
-const SPOOF_SEB_VERSION = "3.6.0.517";
 const ENCRYPTED_SEB_PREFIXES = configParser.ENCRYPTED_BLOCK_PREFIXES;
 const SHELL_TOOLBAR_HEIGHT = 42;
 const SHELL_TASKBAR_HEIGHT = 40;
@@ -391,8 +395,9 @@ function installSebSessionHooks(webContents: WebContents): void {
         details.requestHeaders["User-Agent"] = SPOOF_UA;
       }
       if (SHOULD_SPOOF_WINDOWS_UA) {
-        details.requestHeaders["Sec-CH-UA-Platform"] = '"Windows"';
-        details.requestHeaders["Sec-CH-UA-Mobile"] = "?0";
+        details.requestHeaders["Sec-CH-UA"] = SPOOF_SEC_CH_UA;
+        details.requestHeaders["Sec-CH-UA-Platform"] = SPOOF_SEC_CH_UA_PLATFORM;
+        details.requestHeaders["Sec-CH-UA-Mobile"] = SPOOF_SEC_CH_UA_MOBILE;
       }
     }
     callback({ requestHeaders: details.requestHeaders });
@@ -700,6 +705,7 @@ function ensureExamView(): WebContentsView {
   // Uses Electron's default persistent session so SSO logins and cookies survive across launches.
   examView = new WebContentsView({
     webPreferences: {
+      preload: path.join(app.getAppPath(), "dist-electron/spoofPreload.js"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
