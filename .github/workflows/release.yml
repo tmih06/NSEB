@@ -1,4 +1,4 @@
-name: Build & Release
+name: Build & Release (Linux)
 
 on:
   push:
@@ -10,12 +10,8 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+    name: Build Linux Packages
+    runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v4
@@ -38,26 +34,19 @@ jobs:
         working-directory: seb-linux
         run: bun test && bun run typecheck
 
-      - name: Build (Linux)
-        if: runner.os == 'Linux'
+      - name: Build Linux packages (AppImage, deb, rpm, tar.gz)
         working-directory: seb-linux
         run: bun run build && bunx electron-builder --linux --publish=never
-
-      - name: Build (Windows)
-        if: runner.os == 'Windows'
-        working-directory: seb-linux
-        run: bun run build && bunx electron-builder --win --publish=never
-
-      - name: Build (macOS)
-        if: runner.os == 'macOS'
-        working-directory: seb-linux
-        run: bun run build && bunx electron-builder --mac --publish=never
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: dist-${{ matrix.os }}
-          path: seb-linux/dist/*
+          name: dist-linux
+          path: |
+            seb-linux/dist/*.AppImage
+            seb-linux/dist/*.deb
+            seb-linux/dist/*.rpm
+            seb-linux/dist/*.tar.gz
 
   release:
     name: Create Release
@@ -65,57 +54,40 @@ jobs:
     needs: build
 
     steps:
-      - name: Download all artifacts
+      - name: Download Linux artifacts
         uses: actions/download-artifact@v4
         with:
+          name: dist-linux
           path: dist
-          merge-multiple: true
 
-      - name: Upload to release
+      - name: Upload to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           files: dist/*
 
   verify-install:
-    name: Verify Install (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: Verify Linux Install
+    runs-on: ubuntu-latest
     needs: release
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Run install script (Linux/macOS)
-        if: runner.os != 'Windows'
+      - name: Run Linux install script
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: bash scripts/install.sh
 
-      - name: Run install script (Windows)
-        if: runner.os == 'Windows'
-        shell: powershell
+      - name: Verify install (deb)
+        run: |
+          dpkg-query -W lseb
+          test -x "/opt/Safe Exam Browser/lseb"
+
+      - name: Verify AppImage install method
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./scripts/install.ps1
-
-      - name: Verify install (Linux)
-        if: runner.os == 'Linux'
+          LSEB_INSTALL_METHOD: appimage
         run: |
-          dpkg-query -W seb-linux
-          test -x "/opt/Safe Exam Browser/seb-linux"
-
-      - name: Verify install (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          test -d "/Applications/Safe Exam Browser.app" \
-            || test -d "$HOME/Applications/Safe Exam Browser.app"
-
-      - name: Verify install (Windows)
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: |
-          if (-not (Test-Path "$env:LOCALAPPDATA\NSEB\NSEB.exe")) { exit 1 }
+          bash scripts/install.sh
+          test -x "$HOME/.local/bin/lseb"

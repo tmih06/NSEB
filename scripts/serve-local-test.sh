@@ -5,13 +5,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVER_DIR="$ROOT_DIR/seb-server"
 LOCAL_TEST_DIR="$SERVER_DIR/local-test"
-RUNTIME_DIR="${NSEB_SERVE_RUNTIME_DIR:-$ROOT_DIR/.serve}"
-SERVER_BASE_URL="${NSEB_SERVE_SERVER_BASE_URL:-http://127.0.0.1:18080}"
-EXAM_BASE_URL="${NSEB_SERVE_EXAM_BASE_URL:-http://127.0.0.1:18180}"
+RUNTIME_DIR="${LSEB_SERVE_RUNTIME_DIR:-$ROOT_DIR/.serve}"
+SERVER_BASE_URL="${LSEB_SERVE_SERVER_BASE_URL:-http://127.0.0.1:18080}"
+EXAM_BASE_URL="${LSEB_SERVE_EXAM_BASE_URL:-http://127.0.0.1:18180}"
 CLIENT_CONFIG_OUTPUT="$RUNTIME_DIR/local-exam-client.seb"
 METADATA_OUTPUT="$RUNTIME_DIR/local-exam-metadata.json"
 CONFIG_TEMPLATE="$LOCAL_TEST_DIR/test-exam/local-exam-template.seb"
-SKIP_BUILD="${NSEB_SERVE_SKIP_BUILD:-0}"
+SKIP_BUILD="${LSEB_SERVE_SKIP_BUILD:-0}"
 MAVEN_CACHE_DIR="${HOME}/.m2"
 
 mkdir -p "$RUNTIME_DIR"
@@ -36,7 +36,7 @@ if [[ "$SKIP_BUILD" != "1" ]]; then
         maven:3.9-eclipse-temurin-17 \
         mvn -DskipTests package
 else
-    printf '==> Reusing existing seb-server build (NSEB_SERVE_SKIP_BUILD=1)\n'
+    printf '==> Reusing existing seb-server build (LSEB_SERVE_SKIP_BUILD=1)\n'
 fi
 
 SERVER_JAR="$(find "$SERVER_DIR/target" -maxdepth 1 -type f -name 'seb-server-*.jar' ! -name '*.original' | sort | tail -n 1)"

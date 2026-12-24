@@ -1,9 +1,9 @@
 {
-  "name": "seb-linux",
+  "name": "lseb",
   "version": "0.1.0",
-  "description": "Safe Exam Browser - Linux Port (Educational Prototype)",
-  "author": "ETH Zurich <seb@safeexambrowser.org>",
-  "homepage": "https://safeexambrowser.org",
+  "description": "LSEB — Linux Totally Safe Exam Browser",
+  "author": "LSEB Contributors <lseb@users.noreply.github.com>",
+  "homepage": "https://github.com/catursetyo/LSEB",
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "bun run scripts/dev.ts",
@@ -13,12 +13,13 @@
     "typecheck": "bunx tsc --noEmit",
     "build:dir": "bun run build && bunx electron-builder --linux dir",
     "build:deb": "bun run build && bunx electron-builder --linux deb",
-    "build:appimage": "bun run build && bunx electron-builder --linux AppImage"
+    "build:appimage": "bun run build && bunx electron-builder --linux AppImage",
+    "build:linux": "bun run build && bunx electron-builder --linux --publish=never"
   },
   "build": {
-    "appId": "org.safeexambrowser.seb-linux",
+    "appId": "org.lseb.safe-exam-browser",
     "productName": "Safe Exam Browser",
-    "artifactName": "NSEB-v${version}.${ext}",
+    "artifactName": "LSEB-v${version}.${ext}",
     "files": [
       "dist-renderer/**/*",
       "dist-electron/**/*",
@@ -26,6 +27,7 @@
       "package.json"
     ],
     "linux": {
+      "executableName": "lseb",
       "target": [
         "AppImage",
         "deb",
@@ -36,19 +38,6 @@
       "mimeTypes": [
         "application/seb"
       ]
-    },
-    "win": {
-      "target": [
-        "portable"
-      ],
-      "icon": null
-    },
-    "mac": {
-      "target": [
-        "dmg",
-        "zip"
-      ],
-      "category": "public.app-category.education"
     }
   },
   "devDependencies": {
