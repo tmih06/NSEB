@@ -3,26 +3,20 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
-  nativeImage,
   WebContentsView,
   type Session,
   type WebContents,
 } from "electron";
 import crypto from "crypto";
 import fs from "fs";
-import os from "os";
 import path from "path";
 import { SebSession } from "./session";
 import { SebServerClient, type SebExamRecord, type ServerInstruction } from "./serverClient";
 import * as configParser from "./configParser";
 import * as appState from "./appState";
-import { compositeBgra, scaleAndClampRect } from "./screenshot";
-import { PluginManager } from "./pluginManager";
-import { OverlayManager } from "./overlayManager";
 import type {
   ActionResult,
   JoinExamPayload,
-  PluginRect,
   ShellAction,
   ShellState,
 } from "../shared/types";
@@ -105,7 +99,7 @@ function createMainWindow(): void {
     width: 1280,
     height: 800,
     backgroundColor: "#f0f0f0",
-    fullscreen: process.env.SEB_WINDOWED !== "1",
+    fullscreen: true,
     frame: false,
     kiosk: false,
     show: false,
@@ -137,8 +131,6 @@ function createMainWindow(): void {
     }
   });
 
-  pluginManager?.attachWebContents(mainWindow.webContents);
-
   mainWindow.webContents.on("did-finish-load", () => {
     shellLoaded = true;
     sendShellState();
@@ -157,8 +149,6 @@ function createMainWindow(): void {
   mainWindow.on("leave-full-screen", updateExamViewBounds);
   mainWindow.on("close", () => {
     shellLoaded = false;
-    overlayManager?.clear();
-    overlayManager?.clearMarkers();
     disposeExamView();
   });
   mainWindow.on("closed", () => {
@@ -210,11 +200,6 @@ function updateExamViewBounds(): void {
 function wireExamViewEvents(webContents: WebContents): void {
   const syncState = () => sendShellState();
 
-  pluginManager?.attachWebContents(webContents, () => {
-    if (!examView) return { x: 0, y: 0 };
-    const b = examView.getBounds();
-    return { x: b.x, y: b.y };
-  });
   webContents.on("did-start-loading", syncState);
   webContents.on("did-stop-loading", syncState);
   webContents.on("did-navigate", syncState);
@@ -247,10 +232,10 @@ function ensureExamView(): WebContentsView {
 
   examView = new WebContentsView({
     webPreferences: {
-      preload: path.join(app.getAppPath(), "dist-electron/cursorPreload.js"),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
+      devTools: false,
     },
   });
 
@@ -404,98 +389,6 @@ async function runShellAction(action: ShellAction): Promise<ShellState> {
   }
 
   return buildShellState();
-}
-
-let pluginManager: PluginManager | null = null;
-let overlayManager: OverlayManager | null = null;
-const pluginSharedState = new Map<string, unknown>();
-
-async function capturePagePng(rect?: PluginRect): Promise<Buffer> {
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    throw new Error("Window is not ready");
-  }
-
-  const baseImg = await mainWindow.webContents.capturePage();
-  const baseSize = baseImg.getSize();
-  const [contentW, contentH] = mainWindow.getContentSize();
-  let fullImage = baseImg;
-
-  if (examView && examView.webContents && !examView.webContents.isDestroyed()) {
-    const viewImg = await examView.webContents.capturePage();
-    const viewSize = viewImg.getSize();
-    const composited = compositeBgra(
-      baseImg.toBitmap(),
-      baseSize,
-      viewImg.toBitmap(),
-      viewSize,
-      { width: contentW, height: contentH },
-      examView.getBounds(),
-    );
-    fullImage = nativeImage.createFromBitmap(composited, baseSize);
-  }
-
-  if (rect) {
-    const crop = scaleAndClampRect(rect, { width: contentW, height: contentH }, baseSize);
-    return fullImage.crop(crop).toPNG();
-  }
-
-  return fullImage.toPNG();
-}
-
-function initPlugins(): void {
-  overlayManager = new OverlayManager(
-    () => mainWindow,
-    path.join(app.getAppPath(), "dist-electron/cursorPreload.js"),
-  );
-
-  const pluginDirs = process.env.SEB_PLUGINS_DIR
-    ? [process.env.SEB_PLUGINS_DIR]
-    : [
-        path.join(app.getAppPath(), "plugins"),
-        path.join(app.getPath("appData"), "Safe Exam Browser", "plugins"),
-        path.join(app.getPath("userData"), "plugins"),
-      ];
-
-  pluginManager = new PluginManager({
-    pluginDirs,
-    createContext: (keybind, pluginName, cursor) => ({
-      keybind,
-      cursor,
-      shared: pluginSharedState,
-      captureScreenshot: capturePagePng,
-      renderOverlay: async (options) => {
-        if (overlayManager) {
-          await overlayManager.show(options, cursor);
-        }
-      },
-      clearOverlay: () => {
-        overlayManager?.clear();
-      },
-      addMarker: async (pos) => {
-        if (overlayManager) {
-          await overlayManager.addMarker(pos);
-        }
-      },
-      clearMarkers: () => {
-        overlayManager?.clearMarkers();
-      },
-      getPicturesDir: () => app.getPath("pictures") || app.getPath("downloads") || os.homedir(),
-      getDownloadsDir: () => app.getPath("downloads") || os.homedir(),
-      getUserDataDir: () => app.getPath("userData"),
-      log: (...args: unknown[]) => console.log(`[SEB:${pluginName}]`, ...args),
-    }),
-    onDot: (event) => {
-      if (shellLoaded && mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send("plugin-dot", event);
-      }
-    },
-  });
-
-  const loaded = pluginManager.loadPlugins();
-  console.log(
-    `[SEB:plugins] Loaded ${loaded.length} plugin(s):`,
-    loaded.map((p) => `${p.id} (${p.plugin.keybind})`).join(", ") || "none",
-  );
 }
 
 function getSebPrefix(buffer: Buffer): string {
@@ -818,8 +711,6 @@ ipcMain.handle("import-seb-config", async (): Promise<ActionResult> => {
 });
 
 app.whenReady().then(async () => {
-  initPlugins();
-
   let startUrl: string | null = null;
   let hasConfig = false;
 
@@ -846,7 +737,6 @@ app.whenReady().then(async () => {
 });
 
 app.on("before-quit", () => {
-  overlayManager?.dispose();
   clearServerPingTimer();
   if (sebServerClient) {
     sebServerClient.disconnect().catch((err: Error) => {

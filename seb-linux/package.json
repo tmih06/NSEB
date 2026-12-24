@@ -23,7 +23,6 @@
     "files": [
       "dist-renderer/**/*",
       "dist-electron/**/*",
-      "plugins/**/*",
       "package.json"
     ],
     "linux": {

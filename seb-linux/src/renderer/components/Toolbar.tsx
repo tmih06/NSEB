@@ -2,16 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import type { ShellAction } from "../../shared/types";
 import reloadIcon from "../../assets/seb-reload.png";
 
-export interface ToolbarDotState {
-  key: number;
-  color: string;
-  durationMs: number;
-}
-
 interface ToolbarProps {
   examActive: boolean;
   isLoading: boolean;
-  pluginDot: ToolbarDotState | null;
   onAction: (action: ShellAction) => void;
   onQuit: () => void;
 }
@@ -19,7 +12,6 @@ interface ToolbarProps {
 export function Toolbar({
   examActive,
   isLoading,
-  pluginDot,
   onAction,
   onQuit,
 }: ToolbarProps) {
@@ -63,17 +55,6 @@ export function Toolbar({
             <span className="w-[14px] h-[2px] rounded-full bg-[#4b4b4b]" />
             <span className="w-[14px] h-[2px] rounded-full bg-[#4b4b4b]" />
             <span className="w-[14px] h-[2px] rounded-full bg-[#4b4b4b]" />
-            {pluginDot && (
-              <span
-                key={pluginDot.key}
-                aria-hidden="true"
-                className="pointer-events-none absolute top-[2px] right-[2px] w-[7px] h-[7px] rounded-full seb-screenshot-dot"
-                style={{
-                  backgroundColor: pluginDot.color,
-                  animationDuration: `${pluginDot.durationMs}ms`,
-                }}
-              />
-            )}
           </button>
 
           {menuOpen && (

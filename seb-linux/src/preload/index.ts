@@ -1,8 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from "electron";
-import "./cursor";
 import type {
   JoinExamPayload,
-  PluginDotEvent,
   SebApi,
   ShellAction,
   ShellState,
@@ -20,11 +18,6 @@ const api: SebApi = {
     const listener = (_: IpcRendererEvent, state: ShellState) => cb(state);
     ipcRenderer.on("shell-state", listener);
     return () => ipcRenderer.removeListener("shell-state", listener);
-  },
-  onPluginDot: (cb: (event: PluginDotEvent) => void) => {
-    const listener = (_: IpcRendererEvent, event: PluginDotEvent) => cb(event);
-    ipcRenderer.on("plugin-dot", listener);
-    return () => ipcRenderer.removeListener("plugin-dot", listener);
   },
   runShellAction: (action: ShellAction) => ipcRenderer.invoke("shell-action", action),
   sendLog: (msg: string) => ipcRenderer.invoke("log", msg),
